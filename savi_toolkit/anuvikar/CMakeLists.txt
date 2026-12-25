@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.10)
+project(anuvikar)
+
+find_package(MPI REQUIRED)
+set (anuvikar_VERSION_MAJOR 0)
+set (anuvikar_VERSION_MINOR 5)
+
+set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_COMPILER_IS_GNUCC)
+  option(ENABLE_COVERAGE "Enable coverage reporting for gcc/clang" FALSE)
+  option(ENABLE_DEBUG "Enable debug build" FALSE)
+
+  if(ENABLE_DEBUG)
+    add_compile_options(-g -O0)
+  elseif(ENABLE_COVERAGE)
+    add_compile_options(--coverage -O0)
+  else()
+    add_compile_options(-O3)
+  endif()
+else()
+  option(ENABLE_DEBUG "Enable debug build" FALSE)
+  if(ENABLE_DEBUG)
+    add_compile_options(-g -O0)
+  else()
+    add_compile_options(-O3)
+  endif()
+endif()
+
+include_directories(include third_party ${MPI_CXX_INCLUDE_PATH})
+
+set(SOURCES src/AddOffset.cpp src/cluster2features.cpp src/printJson.cpp src/infoReader.cpp src/reader.cpp src/results.cpp src/xyz2defects.cpp src/xyzReader.cpp src/optimizeOrigin.cpp src/NextExpected.cpp src/helper.cpp src/faultPatches.cpp src/rowAssignment.cpp src/frankJump.cpp src/hcpField.cpp src/hcpSites.cpp)
+add_library(${PROJECT_NAME}_shared SHARED ${SOURCES} src/somain.cpp)
+target_link_libraries(anuvikar_shared PRIVATE MPI::MPI_CXX pthread)

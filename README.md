@@ -6,6 +6,10 @@
 
 [![Run on Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1PmXmoPo7_hGqTK62serwlx4hdksCuGQO) (prefer [binder](https://mybinder.org/v2/gh/haptork/csaransh/master?filepath=csaransh_pp%2Fexamples%2Fcascades-db_cascadesWithMetaFile.ipynb) for inline webapp)
 
+## SAVI Toolkit and CSaransh2
+
+Use the [SAVI Toolkit](savi_toolkit/) to reconstruct dislocation loops and partials from atomistic snapshots of BCC, FCC and HCP crystals. The [CSaransh2 viewer](savi_toolkit/csaransh2/) displays the resulting defects, lines and loops in 3D. The toolkit includes a [runnable example](savi_toolkit/README.md#try-a-synthetic-loop).
+
 What's new in Version (0.4):
 ===========
 __Check latest [release](https://github.com/haptork/csaransh/releases/tag/0.4) or develop branch to get this version.__
