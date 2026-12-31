@@ -369,10 +369,12 @@ def report_composites(cascade, partials):
     # counts a basal outline shown with its parent or an outline with too few atoms (section H.7).
     from .hcp_complexes import annotate_hcp_components
     annotate_hcp_components(cascade)
-    from .hcp_family_evidence import classify_loop
+    from .hcp_family_evidence import annotate_likely, classify_loop, report_sizes
     for group in loops.values():
         for loop in group:
             classify_loop(loop)
+    annotate_likely(cascade)
+    report_sizes(cascade)
     if 'loop_stats' in cascade:
         from .interface import analyze_loop_lengths
         cascade['loop_stats'] = analyze_loop_lengths(cascade)

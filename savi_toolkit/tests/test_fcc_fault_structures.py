@@ -343,10 +343,20 @@ class FacesInPieces(unittest.TestCase):
         self.assertEqual({e['type'] for e in s['closure']['edges']}, {'1/6<110>'})
         np.testing.assert_allclose(s['apex'], APEX, atol=1e-6)
 
-    def test_no_base_or_a_face_on_two_layers_is_no_tetrahedron(self):
+    def test_a_patch_on_another_layer_is_no_part_of_a_face(self):
+        from savi.fcc_fault_structures import plane_face_structures
+        # the half of face b that stays on its layer closes it; the half two layers off belongs to something else
+        s, = plane_face_structures(self.pieces(shift_layer='b'), set(), base_layer(7.0), CONST, BOX)
+        self.assertEqual(sorted(len(f) for f in s['faces']), [1, 2, 2])
+        self.assertNotIn(('patch', 3), [k for f in s['faces'] for k in f])
+        # with a few bonds left on its layer the face is open, and so is the object
+        few = self.pieces(shift_layer='b')
+        few[2][2].update(_P=few[2][2]['_P'][:4], _jt=np.ones(4))
+        self.assertEqual(plane_face_structures(few, set(), base_layer(7.0), CONST, BOX), [])
+
+    def test_no_measured_base_is_no_tetrahedron(self):
         from savi.fcc_fault_structures import plane_face_structures
         self.assertEqual(plane_face_structures(self.pieces(), set(), None, CONST, BOX), [])
-        self.assertEqual(plane_face_structures(self.pieces(shift_layer='b'), set(), base_layer(7.0), CONST, BOX), [])
         # patches already in a structure are not read again
         taken = {(('patch', k), 0) for k in range(6)}
         self.assertEqual(plane_face_structures(self.pieces(), taken, base_layer(7.0), CONST, BOX), [])

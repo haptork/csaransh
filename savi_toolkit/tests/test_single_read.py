@@ -106,8 +106,8 @@ class SingleRead(unittest.TestCase):
                 c, reads = self.run_frame(hcp, hcp_material, row_assignment=mode,
                                           ignore_boundary_defects=False, **hcp_cells)
                 self.assertEqual(c['n_atoms_read'], len(X))
-                self.assertEqual(c['hcp_population_audit']['status'], 'passed')
-                self.assertEqual(c['hcp_population_audit']['atom_count'], len(X))
+                self.assertEqual(c['population_audit']['status'], 'passed')
+                self.assertEqual(c['population_audit']['atom_count'], len(X))
                 self.assertEqual(reads, [], (mode, 'audit'))
             for structure, a, extra in (('fcc', 3.615, [[2.25, 2.0, 2.0]]), ('bcc', 3.165, [[2.25, 2.0, 2.0]])):
                 path = os.path.join(d, structure + '.dump')

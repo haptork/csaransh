@@ -287,12 +287,6 @@ avi::extractInfoLammps(std::string fpath, std::string ftag) {
       } else if (cmd == "recphi" || cmd == "pka_phi") {
         extraInfo.recphi = std::stod(val);
       }
-      /*
-            } else if (cmd == "latConstToUse") {
-              if (val == "0") mainInfo.latConstType = 0;
-              if (val == "1") mainInfo.latConstType = 1;
-              if (val == "2") mainInfo.latConstType = 2;
-      */
     }
   }
   infile.close();

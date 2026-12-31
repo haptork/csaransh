@@ -781,81 +781,6 @@ def apply_parent_resultant(res, parent):
     res['parent_resultant'] = parent
     return res
 
-def getParNeighs(attrs, latticeConst, structure='bcc'):
-    """
-    Get parallel neighbor counts.
-
-    Args:
-        attrs: Attributes dictionary
-        latticeConst: Lattice constant
-        structure: Crystal structure ('bcc' or 'fcc')
-
-    Returns:
-        Array of parallel neighbor counts
-    """
-    matrix1 = attrs['adjacencyDistPar']
-    matrix2 = attrs['adjacencyAngAligned']
-    matrix3 = attrs['adjacencyLineType']
-    matrix4 = attrs['adjacencyDist']
-    resultMat = np.full(matrix1.shape, False)
-    resultMat2 = np.full(matrix1.shape, False)
-    resultMat3 = np.full(matrix1.shape, False)
-    # Get structure-aware constants
-    ang_tols = get_angular_tolerances(structure)
-    angleTol = ang_tols['neighbor_angleTol']
-    nn1, _, _ = get_nn_distances_from_params(latticeConst, structure)
-    nn1 = nn1 + 0.02  # Small offset
-    thresh = nn1
-    if attrs['nMain'] < 2: 
-        return resultMat, 0, np.array([]), np.array([]), np.array([]), np.array([]), np.array([])
-    
-    for r_idx in range(resultMat.shape[0]):
-        angRow = matrix2[r_idx, :]
-        distRow = matrix1[r_idx, :]
-        angleMask = (angRow <= angleTol) & (distRow > -0.1) & (matrix3[r_idx, :])
-        if angleMask.shape[0] >= 1:
-            resultMat[r_idx, :] = (angleMask) & (distRow <= thresh)
-    
-    graph = csr_matrix(resultMat)
-    n_components, labels = connected_components(csgraph=graph, directed=False, return_labels=True)
-    resultMatAll = resultMat | resultMat.T
-    countPar = np.zeros(resultMat.shape[0])
-    for r_idx in range(resultMat.shape[0]):
-        countPar[r_idx] = np.count_nonzero(resultMatAll[r_idx, :])
-    
-    return countPar
-
-def getLineTypes(lines, components):
-    """
-    Get types of lines in components.
-    
-    Args:
-        lines: List of lines
-        components: List of components
-        
-    Returns:
-        Dictionary of line types
-    """
-    plotDataPrimary = []
-    plotDataSecondary = []
-    lineTypes = {}
-    for i, comp in enumerate(components[1][0]):
-        if not comp[0] or len(comp[2]) < 8: continue
-        curType = [0, 0, 0, 0]
-        for x in comp[2]:
-            if x >= len(lines): continue
-            cur = sum(lines[x]['forceAlign']['type1'])
-            curType[cur] += 1
-        finalType = 1
-        if curType[1] > (sum(curType) * 0.8): finalType = 1
-        elif curType[3] > (sum(curType) * 0.8): finalType = 3
-        else: continue
-        for x in comp[2]:
-            if x >= len(lines): continue
-            if sum(lines[x]['forceAlign']['type1']) != finalType: continue
-            lineTypes[x] = finalType
-    return lineTypes
-
 def classesDataToSave(cluster_labels, show_dim, tag):
     """
     Convert cluster data to a format for saving.
@@ -930,7 +855,7 @@ def classify_cluster(
     low_memory=False,
     cache_line_data=False,
     reuse_line_data=True,
-    classification_backend="standard",
+    classification_backend="fast2",
 ):
     """
     Process and add complete component information to the cascade.

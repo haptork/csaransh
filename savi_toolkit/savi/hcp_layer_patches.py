@@ -157,6 +157,15 @@ def _wrap(d, box):
     return d
 
 
+def one_image(z, period):
+    """Heights of one contour in one periodic image, about their circular mean."""
+    z = np.asarray(z, float)
+    if period is None or not len(z):
+        return z
+    mid = np.angle(np.exp(2j * np.pi * z / period).sum()) * period / (2 * np.pi) % period
+    return mid + _wrap(z - mid, period)
+
+
 def _line_ids(ln, local):
     out = []
     for p in ln.get('points') or []:
@@ -220,6 +229,7 @@ def patch_components(members, table, box=None):
     for i, m in enumerate(members):
         if m[1] and table.is_variant(m[1]):
             by[m[1]].append(i)
+    height = one_image([m[2][2] for m in members], None if box is None else box[2])
     for name, idx in by.items():
         P = np.array([members[i][2] for i in idx], float).reshape(-1, 3)
         d = P[:, None, :] - P[None, :, :]
@@ -230,7 +240,7 @@ def patch_components(members, table, box=None):
         for j in range(k):
             sel = [idx[t] for t in np.where(lab == j)[0]]
             out.append(dict(half_step=name, idx=sel, n=len(sel),
-                            z=round(float(np.mean([members[t][2][2] for t in sel])), 2)))
+                            z=round(float(np.mean(height[sel])), 2)))
     out.sort(key=lambda x: (-x['n'], x['half_step'], x['z']))
     return out
 
@@ -690,36 +700,6 @@ def sheet_members(members, comps, table, box=None):
         if dz[k] <= c / 2 + PATCH_DZ_EXTRA:
             out[k].append(i)
     return groups, out
-
-
-def halfway_reading(members, lines, table):
-    """In-plane azimuth of the raw direction of each reading (the line's own fit eq.t, signed along c), against the
-    half-step azimuths 30 + 60k (c/2+p) and the a azimuths 60k ((c+a)/2 = c/2 + a/2, half-way between two
-    neighbouring half-steps). HD-003 option B; a measure, it changes nothing."""
-    cdir = np.asarray(table.parents['<c>'], float)
-    cdir = cdir / np.linalg.norm(cdir)
-    x = np.asarray(table.parents['<c+a>_0'], float)
-    x = x - (x @ cdir) * cdir
-    x = x / np.linalg.norm(x)
-    y = np.cross(cdir, x)
-    off, axial = [], 0
-    for m in members:
-        ln = lines[m[0]] if m[0] < len(lines) else {}
-        eq = ln.get('eq')                   # the line's own fit; forceAlign['eq'] is the snapped direction
-        if eq is None:
-            continue
-        t = np.asarray(eq.t, float)
-        t = t if t @ cdir >= 0 else -t
-        polar = np.degrees(np.arccos(np.clip(t @ cdir / np.linalg.norm(t), -1, 1)))
-        if polar < HALFWAY_AXIAL_DEG:
-            axial += 1
-            continue
-        phi = np.degrees(np.arctan2(t @ y, t @ x)) % 60.0
-        off.append(abs(phi - 30.0))          # 0: on a half-step azimuth, 30: on an a azimuth (half-way)
-    off = np.asarray(off, float)
-    n = len(off)
-    return dict(n=int(n), axial=int(axial), share_a=float(np.mean(off > HALFWAY_P_BAND)) if n else None,
-                median_off_deg=float(np.median(off)) if n else None)
 
 
 def _sheet_contours(cid, loop, members, groups, lines, build_patch, table, box, dec, lid):

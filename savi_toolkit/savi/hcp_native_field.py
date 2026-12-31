@@ -70,15 +70,5 @@ def crop(lib):
     return rows, xyz
 
 
-def phase_sample(lib, points, shift, width):
-    """The four reciprocal phase components at points (absolute frame)."""
-    pts = np.ascontiguousarray(points, dtype=float).reshape(-1, 3)
-    out = np.zeros(8 * len(pts))
-    if not len(pts) or not lib.pyHcpPhaseSample(_ptr(pts), len(pts), float(shift), float(width), _ptr(out)):
-        raise RuntimeError('native HCP field is not retained')
-    v = out.reshape(len(pts), 4, 2)
-    return (v[..., 0] + 1j * v[..., 1]).T
-
-
 def release(lib):
     lib.pyHcpFieldRelease()

@@ -19,6 +19,8 @@ from typing import Dict, Optional
 
 import numpy as np
 
+from .contour_geometry import one_image
+
 MIN_LINES, MIN_SET, MIN_SHARE = 20, 10, 0.30
 PARALLEL_DEG, LINK_A, RIM_MARGIN, PLANE_REACH = 20.0, 1.6, 3.0, 15.0
 
@@ -57,7 +59,7 @@ def collective_displacement(cascade: Dict, cluster_id, loop: Dict) -> Optional[D
         # the parent loop of a dissociated population: its pieces read different half-steps by construction, and
         # the population was tested against the atoms of the one cut (interface._dissociated_parent)
         return None
-    P = np.asarray(loop.get('points', []), float)
+    P = one_image(loop.get('points', []), cascade.get('box'))
     a = float(cascade.get('lat_param') or 0)
     if P.ndim != 2 or len(P) < 3 or a <= 0:
         return None
@@ -69,10 +71,14 @@ def collective_displacement(cascade: Dict, cluster_id, loop: Dict) -> Optional[D
     if len(lines) < MIN_LINES:
         return dict(out, verdict='not judged', lines=len(lines))
     from shapely.geometry import Polygon, Point
-    X = np.array([(np.asarray(x['eq'].r, float) + np.asarray(x['eq'].r2, float)) / 2 for x in lines])
+    box = np.asarray(cascade.get('box', np.zeros(3)), float)[:3]
+    nearest = lambda d: d - np.where(box > 0, box, 0) * np.rint(d / np.where(box > 0, box, np.inf))
+    X = np.array([np.asarray(x['eq'].r, float) + nearest(np.asarray(x['eq'].r2, float) - np.asarray(x['eq'].r, float)) / 2
+                  for x in lines])
     T = np.array([x['eq'].t for x in lines], float)
     T /= np.linalg.norm(T, axis=1)[:, None] + 1e-12
     c0 = P.mean(axis=0)
+    X = c0 + nearest(X - c0)                  # the lines in the periodic image of the contour
     _u, _s, vt = np.linalg.svd(P - c0)
     e1, e2, nrm = vt[0], vt[1], vt[2]
     poly = Polygon(np.c_[(P - c0) @ e1, (P - c0) @ e2]).buffer(0).buffer(RIM_MARGIN)

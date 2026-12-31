@@ -112,18 +112,6 @@ struct PointCloudAdaptor2 {
     const double dz = p2[2] - p1[2];
     return (dx * dx + dy * dy + dz * dz);
 
-    /*
-        const double dx_periodic = fmin(fabs(dx), fabs(dx - boxSize[0]));
-        const double dy_periodic = fmin(fabs(dy), fabs(dy - boxSize[1]));
-        const double dz_periodic = fmin(fabs(dz), fabs(dz - boxSize[2]));
-
-        if (dx_periodic < fabs(dx)) {
-          int x = 0;
-        }
-
-        return (dx_periodic * dx_periodic + dy_periodic * dy_periodic +
-       dz_periodic * dz_periodic);
-        */
   }
 
   // Returns the dim'th component of the idx'th point in the class
@@ -179,19 +167,6 @@ auto cmpApprox(const avi::Coords &c1, const avi::Coords &c2) {
 
 // tells if a coordinate exists in vector of coordinates. The equality is
 // measured by cmpApprox
-/*
-auto existAnchorVac(const std::array<double, 3> &t,
-                    const std::vector<std::array<double, 3>> &v) {
-  auto it = std::lower_bound(
-      begin(v), end(v), t,
-      [](const std::array<double, 3> &a, const std::array<double, 3> &b) {
-        if (cmpApprox(a, b) < 0) return true;
-        return false;
-      });
-  if (it != std::end(v) && cmpApprox(*it, t) == 0) return true;
-  return false;
-}
-*/
 
 // tells if a coordinate exists in vector of coordinates + bool. The equality is
 // measured by cmpApprox
@@ -618,6 +593,17 @@ getAtomsTime(avi::InputInfo &info, avi::ExtraInfo &extraInfo,
     }
   }
 
+  // The ideal sites repeat with the periodic cell. A given lattice parameter that
+  // rounds the one of the cell would let them drift across it.
+  if (info.boxSizeX > 0.0 && info.boxSizeY > 0.0 && info.boxSizeZ > 0.0) {
+    const bool hcp = info.structure[0] == 'h';
+    const double ax = info.boxSizeX / info.ncellX, ay = info.boxSizeY / info.ncellY,
+                 az = info.boxSizeZ / info.ncellZ;
+    const double cell = hcp ? (ax + ay / std::sqrt(3.0)) / 2.0 : (ax + ay + az) / 3.0;
+    if (std::fabs(info.latticeConst - cell) < 1e-3) info.latticeConst = cell;
+    if (hcp && std::fabs(info.latticeConstC - az) < 1e-3) info.latticeConstC = az;
+  }
+
   // For non-HCP (BCC/FCC): secondary lattice constant from box/ncell (existing logic).
   auto secLatConst = (info.structure[0] != 'h' && info.boxSizeX > 0.0 && info.isPerfect)
                          ? info.boxSizeX / info.ncellX
@@ -739,18 +725,6 @@ getAtomsTime(avi::InputInfo &info, avi::ExtraInfo &extraInfo,
   std::transform(begin(atoms), end(atoms), std::back_inserter(std::get<1>(res)),
                  obj);
   auto &atoms1 = std::get<1>(res);
-  /*
-    auto lower = avi::StaticCoords{{0,0,0}};
-    for (auto i = 0; i < 3; i++) {
-      const auto mn = std::min_element(
-          begin(atoms1), end(atoms1), [i](const auto &ao, const auto &bo) {
-            const auto &a = std::get<0>(ao);
-            const auto &b = std::get<0>(bo);
-            return (a[i] < b[i]);
-          });
-      lower[i] = std::get<0>(*mn)[i];
-    }
-    */
   auto ncellAr = std::array<int, 3>{{info.ncellX, info.ncellY, info.ncellZ}};
   // Use 4dp-rounded origin to match AddOffset's internal rounding; avoids
   // epsilon misses like fmod(100.9730 - 0.973048, 100) = 99.999952 not wrapping.
@@ -764,22 +738,16 @@ getAtomsTime(avi::InputInfo &info, avi::ExtraInfo &extraInfo,
       auto &c = std::get<0>(pos);
       for (int i = 0; i < 3; i++) {
         if (ncellAr[i] > 0) {
-          // Wrap fractional anchor into [origin, origin+N) correctly for any
-          // origin. fmod can return negative in C++ when dividend is negative.
+          // Wrap fractional anchor into [origin, origin+N) for any origin.
           // Every orthogonal HCP basis coordinate is an exact multiple of
           // 1/6 relative to the origin. AddOffset's 4dp rounding can give
           // different anchors to periodic images of ONE lattice site. Those
           // tiny differences break exact lexicographic sorting before the
           // approximate WS comparison and create whole planes of vacancies.
           // Restore the discrete lattice key before wrapping, not the atoms.
-          if (info.structure[0] == 'h') {
-            c[i] = avi::hcpPeriodicAnchor(c[i], origin4dp[i], ncellAr[i]);
-            continue;
-          }
-          double rel = std::fmod(c[i] - origin4dp[i], (double)ncellAr[i]);
-          if (rel < 0.0) rel += (double)ncellAr[i];
-          c[i] = rel + origin4dp[i];
-          c[i] = std::round(c[i] * 10.0) / 10.0;
+          // Cubic basis coordinates are halves; the same key serves them.
+          c[i] = avi::periodicAnchor(c[i], origin4dp[i], ncellAr[i],
+                                     info.structure[0] == 'h' ? 6 : 2);
         }
       }
     }
@@ -810,16 +778,6 @@ avi::DefectRes avi::xyz2defectsTime(
     return atoms2defectsRef(refFrame, atoms2, mainInfo, extraInfo, config);
   }
   auto atoms = getAtomsTime(mainInfo, extraInfo, config, infile, fs);
-  /*
-  if (mainInfo.isRef) {
-    auto offCoords = std::get<1>(atoms);
-    std::vector<std::pair<avi::Coords, size_t>> atoms2;
-    for (auto &pos : offCoords) {
-      atoms2.emplace_back(std::get<2>(pos), atoms2.size());
-    }
-    avi::atoms2defectsRef(refFrame, atoms2, mainInfo, extraInfo, config);
-  }
-  */
   if (std::get<1>(atoms).empty() && isFallback) {
     infile.clear();
     infile.seekg(0);
@@ -861,41 +819,6 @@ avi::DefectRes avi::displaced2defectsTime(avi::InputInfo &mainInfo,
   return avi::displacedAtoms2defects(atoms, mainInfo, box, config);
 }
 
-/*
-void testIt(std::vector<std::tuple<avi::Coords, double, avi::Coords>>
-atoms, avi::NextExpected n) { std::ofstream f{"junk_got.txt"}; for (auto it
-: atoms) { for (auto jt: std::get<0>(it)) { f << jt << " ";
-    }
-    f << " | ";
-    for (auto jt: std::get<2>(it)) {
-      f << jt << " ";
-    }
-    f << '\n';
-  }
-  f.close();
-  std::ofstream fe{"junk_expected.txt"};
-  for (auto jt: n.cur()) {
-    fe << jt << " ";
-  }
-  fe << '\n';
-  while (!n.allMax()) {
-   n.increment();
-   for (auto jt: n.cur()) {
-      fe << jt << " ";
-    }
-    fe << " | ";
-   for (auto jt: n.minCur()) {
-      fe << jt << " ";
-    }
-    fe << " | ";
-    for (auto jt: n.maxCur()) {
-      fe << jt << " ";
-    }
-    fe << '\n';
-   }
-  fe.close();
-}
-*/
 
 avi::Coords avi::getInitialMax(const avi::Coords &origin,
                                const avi::Coords &maxes) {
@@ -938,25 +861,6 @@ void setCenter(avi::ExtraInfo &extraInfo, avi::Coords minC, avi::Coords maxC,
     extraInfo.zrec = ((maxC[2] - minC[2]) / 2.0 + minC[2]) * latConst;
   }
 }
-/*
-void writeXyz(std::string filePath, std::vector<avi::offsetCoords> &positions) {
-  std::ofstream outfile{filePath};
-  outfile << positions.size();
-  outfile << "\nItems: xi yi zi offset x y z index\n";
-  for (auto& pos : positions) {
-    auto &c = std::get<0>(pos);
-    c[0] = std::fmod(c[0], 100.0);
-    c[1] = std::fmod(c[1], 100.0);
-    c[2] = std::fmod(c[2], 100.0);
-    outfile << " " << c[0] << " " << c[1] << " " << c[2];
-    outfile << " " << std::get<1>(pos) << " ";
-    auto &c2 = std::get<2>(pos);
-    outfile << " " << c2[0] << " " << c2[1] << " " << c2[2];
-    outfile << " " << std::get<3>(pos) << "\n";
-  }
-  outfile.close();
-}
-*/
 
 avi::DefectRes avi::atoms2defects(
     std::tuple<avi::xyzFileStatus, std::vector<avi::offsetCoords>,
@@ -972,30 +876,20 @@ avi::DefectRes avi::atoms2defects(
   bool isExtraCol =
       (!(std::get<2>(stAtoms)).empty() && !std::get<2>(stAtoms)[0].empty());
   bool isIncludeId = isExtraCol || info.extraColumnStart == -2;
-  if (info.structure == "hcp") {
-    avi::Logger::inst().log_warning(
-        "HCP perfect lattice scanning (atoms2defects) is not fully "
-        "implemented. Use displaced atoms input mode or check results "
-        "carefully.");
-  }
   auto &atoms = std::get<1>(stAtoms);
   // Structure flags for lattice iteration
   bool isBcc = (info.structure == "bcc");
   bool isFcc = (info.structure == "fcc");
   bool isHcp = (info.structure == "hcp");
-  const bool fullPeriodicHcp = isHcp && !config.isIgnoreBoundaryDefects &&
-      info.ncellX > 0 && info.ncellY > 0 && info.ncellZ > 0;
-  /*
-  writeXyz("./atomWithOffsets.xyz", atoms);
-  if (info.ncellX > 0 || info.ncellY > 0 || info.ncellZ > 0) { // wrapping
-  around boundary for (auto& pos : atoms) { auto &c = std::get<0>(pos); if
-  (info.ncellX > 0) c[0] = std::fmod(c[0], info.ncellX); if (info.ncellY > 0)
-  c[1] = std::fmod(c[1], info.ncellY); if (info.ncellZ > 0) c[2] =
-  std::fmod(c[2], info.ncellZ);
-    }
-  }
-  writeXyz("./atomWithOffsets_wrapped.xyz", atoms);
-  */
+  // With known cells the reference is the complete periodic lattice, empty
+  // boundary rows included. Observed atom extrema cannot define it. A cubic
+  // frame that leaves part of its box empty (a foil) keeps the observed extent.
+  const std::array<int, 3> cells{{info.ncellX, info.ncellY, info.ncellZ}};
+  const double nSites = (isBcc ? 2. : 4.) * cells[0] * cells[1] * cells[2];
+  const bool fullPeriodic = !config.isIgnoreBoundaryDefects &&
+      cells[0] > 0 && cells[1] > 0 && cells[2] > 0 &&
+      (isHcp || atoms.size() > 0.9 * nSites);
+  const bool fullPeriodicHcp = isHcp && fullPeriodic;
   // HCP row-consistent assignment: one in-memory step on the nearest-site
   // anchors and offsets, before the sort and the Wigner-Seitz walk.
   if (rows != nullptr && config.rowAssignMode != 0 && isHcp) {
@@ -1066,13 +960,10 @@ avi::DefectRes avi::atoms2defects(
     maxesFinal = maxes;
   }
 
-  if (fullPeriodicHcp) {
-    // Count the complete known periodic lattice, including empty boundary
-    // rows. Observed atom extrema cannot define the reference-site inventory.
-    // In particular, HCP's largest y basis offset is 2/3, not 1/2.
-    const int cells[3] = {info.ncellX, info.ncellY, info.ncellZ};
+  if (fullPeriodic) {
+    // HCP's largest y basis offset is 2/3, not 1/2.
     const double origin[3] = {info.originX, info.originY, info.originZ};
-    const double offsets[3] = {.5, 2./3., .5};
+    const double offsets[3] = {.5, isHcp ? 2./3. : .5, .5};
     for (int dim=0; dim<3; ++dim) {
       firstRow[dim] = std::floor(origin[dim]*10000.)/10000.;
       maxes[dim] = firstRow[dim]+cells[dim]-1+offsets[dim];
@@ -1083,7 +974,11 @@ avi::DefectRes avi::atoms2defects(
   
   avi::NextExpected nextExpected{firstRow, maxes, (isHcp ? maxes : maxesInitial), maxesFinal};
 
-  if (isHcp) {
+  nextExpected.lattice = isBcc ? 'b' : isHcp ? 'h' : 'f';
+
+  if (fullPeriodic) {
+    nextExpected.setPeriodic(firstRow, cells);
+  } else if (isHcp) {
     auto roundTo = 10000.0;
     avi::Coords hcpOrigin{{
         std::floor(info.originX * roundTo) / roundTo,
@@ -1122,21 +1017,9 @@ avi::DefectRes avi::atoms2defects(
   std::vector<std::vector<double>> ids;
   vector<tuple<Coords, Coords, bool, size_t>> freeInterstitials;
   const auto boundaryThresh = (config.isIgnoreBoundaryDefects) ? 0.501 : 0.00;
-  auto boundaryDist = [](Coords ar, Coords mn, Coords mx) {
-    auto res = 1.0;
-    for (size_t i = 0; i < ar.size(); i++) {
-      auto dist1 = ar[i] - mn[i];
-      auto dist2 = mx[i] - ar[i];
-      auto m = std::min(dist1, dist2);
-      if (m < res)
-        res = m;
-    }
-    return res;
-  };
-  auto boundaryPred = [fullPeriodicHcp](Coords ar, Coords min, Coords max, double thresh) {
-    // Periodic HCP sites have already been wrapped to integer sixths. The
-    // serialized 2/3-basis coordinate can round above the continuous maximum.
-    if (fullPeriodicHcp) return false;
+  auto boundaryPred = [fullPeriodic](Coords ar, Coords min, Coords max, double thresh) {
+    // A complete periodic lattice has no boundary sites.
+    if (fullPeriodic) return false;
     for (size_t i = 0; i < ar.size(); i++) {
       if (ar[i] - thresh < min[i] || ar[i] + thresh > max[i]) {
         return true;
@@ -1174,7 +1057,7 @@ avi::DefectRes avi::atoms2defects(
     const auto cmpRes = cmpApprox(ar, nextExpected.cur());
     // Further occupants of the final site are still interstitials after
     // advancing the reference iterator to its end sentinel.
-    if (nextExpected.allMax() && !(fullPeriodicHcp && cmpRes < 0))
+    if (nextExpected.allMax() && !(fullPeriodic && cmpRes < 0))
       break;
     // threshold
     // std::cout << ar[0] << ", " << config.isAddThresholdDefects << '\n';
@@ -1196,12 +1079,7 @@ avi::DefectRes avi::atoms2defects(
       // 1. PERFECT MATCH: The atom maps exactly to the expected, unoccupied lattice site.
       // We assume it's a normal bulk atom. We save its state in `pre` just in case the
       // *very next* atom attempts to claim this exact same lattice site (a split-interstitial).
-      if (isBcc)
-        nextExpected.increment();
-      else if (isHcp)
-        nextExpected.incrementHcp();
-      else
-        nextExpected.incrementFcc();
+      nextExpected.next();
       pre = std::make_tuple(curOffset, ar, c, id);
       isPre = true;
     } else if (cmpRes > 0) {
@@ -1231,21 +1109,11 @@ avi::DefectRes avi::atoms2defects(
                                    vector<int>{}, ids);
           }
         }
-        if (isBcc)
-          nextExpected.increment();
-        else if (isHcp)
-          nextExpected.incrementHcp();
-        else
-          nextExpected.incrementFcc();
+        nextExpected.next();
       }
       
       // Advance past the newly occupied site for the next iteration
-      if (isBcc)
-        nextExpected.increment();
-      else if (isHcp)
-        nextExpected.incrementHcp();
-      else
-        nextExpected.incrementFcc();
+      nextExpected.next();
         
       // Crucial State Tracking Update: Even though there was a vacancy gap before this atom,
       // this atom is now legitimately occupying the current site. We must record it as `pre`
@@ -1320,13 +1188,13 @@ avi::DefectRes avi::atoms2defects(
       isPre = false;
     }
   }
-  if (fullPeriodicHcp) {
+  if (fullPeriodic) {
     // An empty final site (or row) has no later atom to trigger the ordinary
     // vacancy-gap branch. Drain the remaining reference sites explicitly.
     while (!nextExpected.allMax()) {
       vacSias.emplace_back(interstitials.size());
       vacancies.emplace_back(nextExpected.cur(), true);
-      nextExpected.incrementHcp();
+      nextExpected.next();
     }
   }
   if (config.safeRunChecks) {
@@ -1405,20 +1273,6 @@ avi::DefectRes avi::atoms2defects(
   };
   auto count = 1;
   for (auto &it : vacancies) std::get<0>(it) = anchor2coord(std::get<0>(it));
-  /*
-  std::cout <<"\nis: \n";
-  for(auto &it: interstitials) {
-    std::cout<<get<1>(it)[0] << ", " << get<1>(it)[1] << '\n';
-  }
-  std::cout <<"\nvs: \n";
-  for(auto &it: vacancies) {
-    std::cout<<get<0>(it)[0] << ", " << get<0>(it)[1] << '\n';
-  }
-  std::cout <<"\nvacSias: \n";
-  for(auto &it: vacSias) {
-    std::cout<<it <<'\n';
-  }
-  */
   for (auto it : freeInterstitials) {
     interstitials.push_back(it);
   }
@@ -1452,12 +1306,6 @@ avi::DefectRes avi::atoms2defects(
     // Push end-boundary for the current vacancy-led group.
     vacSiasNu.push_back(defects.size());
   }
-  /*
-  std::cout <<"\ndefects: \n";
-  for(auto &it: defects) {
-    std::cout<<get<0>(it)[0] << ", " << get<0>(it)[1] << '\n';
-  }
-  */
   int extraDefects = 0;
   int maxExtraDefects = interstitials.size() * 2;
   if (maxExtraDefects > interThresh.size())
@@ -1672,18 +1520,6 @@ struct PointCloudAdaptor {
     const double dz = p2[2] - p1[2];
     return (dx * dx + dy * dy + dz * dz);
 
-    /*
-        const double dx_periodic = fmin(fabs(dx), fabs(dx - boxSize[0]));
-        const double dy_periodic = fmin(fabs(dy), fabs(dy - boxSize[1]));
-        const double dz_periodic = fmin(fabs(dz), fabs(dz - boxSize[2]));
-
-        if (dx_periodic < fabs(dx)) {
-          int x = 0;
-        }
-
-        return (dx_periodic * dx_periodic + dy_periodic * dy_periodic +
-       dz_periodic * dz_periodic);
-        */
   }
 
   // Returns the dim'th component of the idx'th point in the class
@@ -1734,17 +1570,6 @@ avi::displacedAtoms2defects(std::tuple<avi::xyzFileStatus, avi::dispCoords,
   // TODO: improve checks for hcp etc. structures and change latticize etc.
   // accordingly
   // TODO: !make the following code configurable for now
-  /*
-  const auto sortHelper = [](const std::array<double, 3> &c1, const
-  std::array<double, 3> &c2) { return cmpApprox(c1, c2) < 0;
-  };
-  sort( atoms.vacs.begin(), atoms.vacs.end(), sortHelper);
-  const auto areEq = [](const std::array<double, 3> &c1, const
-  std::array<double, 3> &c2) { return cmpApprox(c1, c2) == 0;
-  };
-  atoms.vacs.erase(unique(atoms.vacs.begin(), atoms.vacs.end(), areEq),
-  atoms.vacs.end());
-  */
   const auto &siaIn = atoms.sias;
   const auto &vacIn = atoms.vacs;
   const auto &threshBig = recombDistSqr;
@@ -1771,21 +1596,6 @@ avi::displacedAtoms2defects(std::tuple<avi::xyzFileStatus, avi::dispCoords,
                   distVac2[sia.second] = neighborDistances[0];
                   vacOcc_[sia.second] = neighborIndices[0];
                 });
-  /*
-  for (const auto& sia : siaIn) {
-      double minDistance = std::numeric_limits<double>::max();
-      int minIndex = -1;
-      for (int i = 0; i < vacIn.size(); ++i) {
-          double distance = avi::calcDistSqr(sia.first, vacIn[i], box);
-          if (distance < minDistance) {
-              minDistance = distance;
-              minIndex = i;
-          }
-      }
-      distVac2.push_back(minDistance);
-      vacOcc_.push_back(minIndex);
-  }
-  */
   // Calculate vacOcc, freeSias, vacOccUnique
   std::vector<int> vacOcc;
   vacOcc.reserve(vacOcc_.size());
@@ -2025,34 +1835,6 @@ displacedAtoms2defects(std::tuple<avi::xyzFileStatus, avi::dispCoords,
   for (auto i = 0; i < vacSias.size(); i++) {
     std::sort(begin(vacSias[i]), end(vacSias[i]));
   }
-  /*
-  std::cout << "siaFull: \n";
-  for (auto is = 0; is < siaVacsFull.size(); is++) {
-    for (const auto &jt : atoms[1][is]) std::cout << jt << ", ";
-    std::cout << ": \n";
-    for (const auto &kt : siaVacsFull[is]) {
-      auto iv = kt;
-      if (iv < 0) continue;
-      std::cout << "\t";
-      for (const auto &jt : atoms[0][iv]) std::cout << jt << ", ";
-      std::cout << "\n";
-    }
-    std::cout << "---\n";
-  }
-  std::cout << "vacSias before : \n";
-  for (auto iv = 0; iv < vacSias.size(); iv++) {
-    for (const auto &jt : atoms[0][iv]) std::cout << jt << ", ";
-    std::cout << ": \n";
-    for (const auto &kt : vacSias[iv]) {
-      auto is = kt.second;
-      if (is < 0) continue;
-      std::cout << "\t";
-      for (const auto &jt : atoms[1][is]) std::cout << jt << ", ";
-      std::cout << "\n";
-    }
-    std::cout << "---\n";
-  }
-  */
   for (auto iv = 0; iv < vacSias.size(); iv++) {
     for (auto j = 1; j < vacSias[iv].size(); j++) {
       auto is = vacSias[iv][j].second;
@@ -2067,37 +1849,6 @@ displacedAtoms2defects(std::tuple<avi::xyzFileStatus, avi::dispCoords,
     }
   }
 
-  /*
-  std::cout << "atoms[0]: \n";
-  for (auto it : atoms[0]) {
-    for (auto jt : it) std::cout << jt << ", ";
-    std::cout << '\n';
-  }
-  std::cout << "atoms[1]: \n";
-  for (auto it : atoms[1]) {
-    for (auto jt : it) std::cout << jt << ", ";
-    std::cout << '\n';
-  }
-  auto temp = 0;
-  std::cout << "vacSias: \n";
-  for (auto it : vacSias) {
-    for (auto jt : it) std::cout << jt.first << ", " << jt.second << "; ";
-    std::cout << temp++ << "---\n";
-  }
-  std::cout << "vacSias after : \n";
-  for (auto iv = 0; iv < vacSias.size(); iv++) {
-    for (const auto &jt : atoms[0][iv]) std::cout << jt << ", ";
-    std::cout << ": \n";
-    for (const auto &kt : vacSias[iv]) {
-      std::cout << "\t";
-      auto is = kt.second;
-      if (is < 0) continue;
-      for (const auto &jt : atoms[1][is]) std::cout << jt << ", ";
-      std::cout << "\n";
-    }
-    std::cout << "---\n";
-  }
-  */
   std::vector<int> latticeSiteGroups;
   // std::vector<size_t> ids; // TODO fill these
   std::vector<std::vector<double>> ids; // TODO fill these
@@ -2158,13 +1909,6 @@ displacedAtoms2defects(std::tuple<avi::xyzFileStatus, avi::dispCoords,
       dst.insert(dst.end(), src.begin(), src.end());
     }
   }
-  /*
-  std::cout << "latticeGroups: \n";
-  for (auto it : latticeSiteGroups) {
-    std::cout << it << ", ";
-  }
-  std::cout << '\n';
-  */
   // std::cout <<"finnal defects size: " << defects.size() << '\n';
   return std::make_tuple(std::get<0>(statoms), avi::ErrorStatus::noError,
                          std::move(defects), std::move(latticeSiteGroups), ids);
@@ -2246,27 +1990,6 @@ avi::DefectRes atoms2defectsRef(
 
   augmentWithPeriodicImages(ref, info);
   auto s = ref.size();
-  /*
-    // TODO: add threshold based defects
-    const auto recombDist = latticeConst*1.2;//latticeConst; //0.345 *
-    latticeConst + 1e-4; const auto recombDistSqr = recombDist * recombDist;
-    std::vector<int> freeIs;
-    // TODO: !add threshold based defects (configurable as before)
-    // TODO: !fix more than 2 in *2
-    // TODO: use kd-tree
-    // TODO: improve checks for hcp etc. structures and change latticize etc.
-    accordingly
-    // TODO: !make the following code configurable for now
-    const auto sortHelper = [](const std::array<double, 3> &c1, const
-    std::array<double, 3> &c2) { return cmpApprox(c1, c2) < 0;
-    };
-    sort( atoms.vacs.begin(), atoms.vacs.end(), sortHelper);
-    const auto areEq = [](const std::array<double, 3> &c1, const
-    std::array<double, 3> &c2) { return cmpApprox(c1, c2) == 0;
-    };
-    atoms.vacs.erase(unique(atoms.vacs.begin(), atoms.vacs.end(), areEq),
-    atoms.vacs.end());
-    */
 
   avi::Coords box{{info.boxSizeX, info.boxSizeY, info.boxSizeZ}};
   typedef nanoflann::KDTreeSingleIndexAdaptor<
@@ -2411,33 +2134,6 @@ std::cout << "Adding " << ref[i][0] << ", " << ref[i][1] << ", " << ref[i][2]
   for (auto vac : vacancyIndices)
     defects.emplace_back(ref[vac].first, false, defects.size() + 1, true);
 
-  /*
-  std::cout<< "Mn, Mx: "<< min[0] << ", " << max[0] << std::endl;
-  std::cout<< "Ref defects: "<< vacancyIndices.size() << ", " <<
-  interstitialIndices.size() << std::endl; std::cout<< "================\n";
-  std::cout<< ref.size() << std::endl << std::endl;
-  for (auto vac = 0; vac < atoms.size(); vac++) std::cout<< vac << " 1 " <<
-  ref[vac].first[0] << " " << ref[vac].first[1] << " " << ref[vac].first[2] <<
-  '\n'; for (auto vac = atoms.size(); vac < ref.size(); vac++) std::cout<< vac
-  << " 2 " << ref[vac].first[0] << " " << ref[vac].first[1] << " " <<
-  ref[vac].first[2] << '\n';
-  */
-  /*
-   writeDefects("defects.xyz", defects);
-   std::cout<< vacancyIndices.size() + interstitialIndices.size() << '\n';
-   auto i = 0;
-   for (auto vac : vacancyIndices) std::cout<< i++ << " 1 " << ref[vac].first[0]
-   << " " << ref[vac].first[1] << " " << ref[vac].first[2] << '\n'; for (auto pr
-   : interstitialIndices) { std::cout<< i++ << " 3 " << ref[pr.first].first[0]
-   << " " << ref[pr.first].first[1] << " " << ref[pr.first].first[2] << '\n';
-     for (auto sia : pr.second)
-           std::cout<< i++ << " 2 " << atoms[sia.second].first[0] << " " <<
-   atoms[sia.second].first[1] << " " << atoms[sia.second].first[2] << " " <<
-   sia.first << " " << avi::calcDistSqr(atoms[sia.second].first,
-   ref[pr.first].first, box) << '\n';
-   }
-   std::cout<< "================\n";
-   */
   return std::make_tuple(fs, avi::ErrorStatus::noError, std::move(defects),
                          std::move(latticeSiteGroups), ids);
 }

@@ -89,114 +89,6 @@ class CrystalPhysics:
         """Pre-compute standard crystallographic directions for matching."""
         if self.structure == 'hcp':
             # Helper to generate variants
-            def generate_hcp_variants(u, v, t, w, name_base):
-                # HCP Symmetry: 
-                # Permutations of (U, V, T) with signs, keeping U+V+T=0 constraint? 
-                # Actually, standard families come in specific sets.
-                # <11-20>: (2, -1, -1, 0) and perms
-                # <10-10>: (1, 0, -1, 0) and perms
-                
-                # Base variants for 3-index basal part
-                # For <11-20> type [2 -1 -1]: 3 variants (+negatives)
-                # For <10-10> type [1 0 -1]: 3 variants (+negatives)
-                
-                variants = {}
-                
-                # Basal permutations (u,v,t)
-                # We assume input is a canonical representative
-                
-                # Generate all (u,v,t) permutations that normalize to the same family
-                # This is a bit complex to do generally, so let's stick to known families
-                
-                if name_base.startswith('<a>'):
-                    # <11-20> family: [2 -1 -1 0]
-                    # 3 unique axes: [2 -1 -1], [-1 2 -1], [-1 -1 2]
-                    uvt_list = [
-                        (2, -1, -1),
-                        (-1, 2, -1),
-                        (-1, -1, 2)
-                    ]
-                    w_list = [0]
-                    
-                elif name_base.startswith('<prism>'):
-                    # <10-10> family: [1 0 -1 0]
-                    uvt_list = [
-                        (1, 0, -1),
-                        (0, 1, -1),
-                        (-1, 1, 0) # u=-1, v=1, t=0? No. 1 -1 0
-                    ]
-                    # Wait, 1 0 -1 -> u=1, v=0, t=-1. Sum=0.
-                    # 0 1 -1 -> u=0, v=1, t=-1.
-                    # 1 -1 0 -> u=1, v=-1, t=0.
-                    uvt_list = [
-                        (1, 0, -1),
-                        (0, 1, -1),
-                        (1, -1, 0)
-                    ]
-                    w_list = [0]
-
-                elif name_base.startswith('<c>'):
-                    uvt_list = [(0,0,0)]
-                    w_list = [1]
-                    
-                # Pyramidal / Mixed
-                else:
-                    # Generic handling?
-                    # If input is (2, -1, -1, 3) (<11-23>)
-                    if abs(u) == 2 and abs(v) == 1:
-                        # Like <a> but with w
-                        uvt_list = [
-                            (2, -1, -1),
-                            (-1, 2, -1),
-                            (-1, -1, 2)
-                        ]
-                    elif abs(u) == 1 and abs(v) == 0:
-                        # Like <prism> but with w
-                        uvt_list = [
-                            (1, 0, -1),
-                            (0, 1, -1),
-                            (1, -1, 0)
-                        ]
-                    else:
-                        uvt_list = [(u,v,t)]
-                        
-                    w_list = [w]
-
-                count = 1
-                for U, V, T in uvt_list:
-                    for W in w_list:
-                        # Add + and - variants
-                        # Positive w (or positive U if w=0)
-                        
-                        # Variant 1
-                        idx1 = (U, V, T, W)
-                        name1 = f"{name_base}_{count}"
-                        variants[name1] = idx1
-                        
-                        # Negative Variant (Opposite direction)
-                        # We generally want to correct 'type4' to be canonical.
-                        # But for matching, having both helps? 
-                        # match_direction uses abs(dot), so one is consistent.
-                        # But let's verify we cover the unique lines.
-                        
-                        # For <c+a>, we have [2 -1 -1 3].
-                        # We also have [2 -1 -1 -3] (<c-a>).
-                        # Let's treat +/- w as distinct sub-families if w!=0
-                        
-                        if W != 0:
-                            idx2 = (U, V, T, -W)
-                            name2 = f"{name_base.replace('+', '-')}_{count}" # Hacky naming
-                            # Better: input 'c+a' implies w>0. 'c-a' implies w<0.
-                            # But standard family includes both.
-                            # Just add -W variant with _minus suffix or proper name
-                            
-                            # Let's clean this up.
-                            pass
-                            
-                        count += 1
-                        
-                return variants
-
             self._std_dirs_4idx = {}
             
             # 1. <a> <11-20>
@@ -417,21 +309,6 @@ class CrystalPhysics:
             n = norm(cart)
             return cart / n if n > 1e-9 else np.zeros(3)
         return cart
-
-    def cartesian_to_fractional(self, cart_vector):
-        """
-        Convert Cartesian vector to fractional coordinates (Miller-like).
-
-        This is the inverse of direction_to_cartesian.
-
-        Args:
-            cart_vector: Cartesian vector
-
-        Returns:
-            Fractional coordinates in direct lattice basis
-        """
-        # cart = A @ frac => frac = A^-1 @ cart
-        return inv(self.A) @ np.array(cart_vector)
 
     def match_direction(self, cart_direction, tolerance_deg=15.0, exclude_families=()):
         """

@@ -46,7 +46,8 @@ from .habit_plane import (
     analyze_loop_with_habit_plane,
 )
 from .burgers_magnitude import infer_burgers
-from .contour_geometry import stable_alpha_shape, contour_consistency, geometric_boundary_mask, component_alpha_shape
+from .contour_geometry import (stable_alpha_shape, contour_consistency, geometric_boundary_mask, component_alpha_shape,
+                               enclosed_area, row_closed_contour)
 
 logger = logging.getLogger(__name__)
 
@@ -910,11 +911,7 @@ def layer_patch_builder(cascade, nn1, alpha_value, inflation_factor):
             got = tmp_loops.get(cid) or []
             if not got:
                 return None
-            lp = got[-1]
-            if saved is not None and lp.get('points') is not None:
-                arr = np.asarray(lp['points'], float)
-                lp['points'] = arr % box
-            return lp
+            return got[-1]
         finally:
             if saved is not None:
                 for gi, q in saved.items():
@@ -1223,24 +1220,31 @@ def _pbc_restore_cluster(cascade, cid, saved):
     ]
 
 
-def _pbc_line_distance(line1, line2, box):
-    """PBC-aware Line-Line distance (minimum image for reference point vector)."""
-    d = np.array(line2.r, dtype=float) - np.array(line1.r, dtype=float)
-    for dim in range(3):
-        if box[dim] > 0:
-            d[dim] -= round(d[dim] / box[dim]) * box[dim]
-    n = np.cross(line1.t, line2.t)
-    n2 = float(np.dot(n, n))
-    if n2 < 1e-16:  # parallel
-        c = np.cross(d, line1.t)
-        return math.sqrt(float(np.dot(c, c)))
-    else:
-        return abs(float(np.dot(d, n))) / math.sqrt(n2)
-
 def _component_size_for_loop(lines, loop_type):
     """Return loop-size metric used for filtering/significance."""
     size = linesSizes(lines)
     return abs(size) if loop_type == 'vacancy' else size
+
+
+def _hcp_loop_atoms(lines, cascade, cid):
+    """Extra atoms of an HCP interstitial component: the surviving interstitials on its lines, at most the net
+    content of the cluster."""
+    found = len(_line_survivors(lines, cascade, cid)[1])
+    net = (cascade.get('cluster_sizes') or {}).get(cid)
+    return found if net is None else min(found, max(int(net), 0))
+
+
+def _keep_large_hcp(size, lines, cascade, cid, loop_type):
+    """The size of a component, or its extra atoms where the line count would drop a large HCP interstitial loop.
+
+    The line count minus attached sites goes negative in a relaxed <c> or <c+a> loop, where most rows carry displaced
+    pairs beside the extra atom. A component the line count keeps, and one of SMALL_UNREAD atoms or fewer, stay as they
+    are, so no other decision changes. The sizes that are reported are set at the end (hcp_family_evidence.report_sizes)."""
+    if size >= MIN_SIZE_FOR_LOOP or loop_type != 'interstitial' or get_structure(cascade) != 'hcp':
+        return size
+    from .hcp_collective import SMALL_UNREAD
+    atoms = _hcp_loop_atoms(lines, cascade, cid)
+    return atoms if atoms > SMALL_UNREAD else size
 
 
 def _component_border_mask(lines, neighbor_counts, neighbor_limit, structure, alpha):
@@ -1460,6 +1464,62 @@ def _member_order(members):
     return sorted(distinct) if all(isinstance(x, str) for x in distinct) else distinct
 
 
+# A plane more than 60 degrees from normal to b holds the rows edge on: the area per row, Omega / |b.n|, then
+# follows the scatter of a few row heights and not the footprint.
+ROW_CONTOUR_MIN_COS = 0.5
+# Translations that add or remove one whole atom in each row they carry: lattice vectors, the Frank vector on
+# its own plane and the HCP <a>. A Shockley or stair-rod vector moves or shares atoms and counts no rows.
+ROW_FAMILIES = {'bcc': ('1/2<111>', '<100>', '<110>'), 'fcc': ('1/2<110>', '1/3<111>'), 'hcp': ('1/3<11-20>',)}
+
+
+def _row_rim(lines, extra_points, cascade, orient_full, burgers_info, normal, centre, box):
+    """Row-closed contour of a loop of known translation b on its plane, or None.
+
+    The rows are carried along b onto the plane. A platelet whose vector is one of two with the same
+    normal part (FCC <100> dumbbells on {111}) has a known b.n, which is all the area needs.
+    -> (closed 3D points, area, info)."""
+    from .lines_misc import get_current_crystal_physics
+    n = np.asarray(normal, float) / np.linalg.norm(normal)
+    a = float(cascade['lat_param'])
+    structure = get_structure(cascade)
+    cp = get_current_crystal_physics(cascade)
+    # A relaxed HCP c or c+a loop is read in pieces whose lines do not each stand for one atom of the parent.
+    counted = burgers_info.get('burgers_method') == 'matter_balance'
+    if cp is None or not (counted or burgers_info.get('burgers_type') in ROW_FAMILIES.get(structure, ())):
+        return None
+    along = np.asarray(cp.direction_to_cartesian(orient_full, normalize=True), float)
+    magnitude = burgers_info.get('burgers_magnitude')
+    if burgers_info.get('burgers_method') == 'matter_balance':
+        along, normal_part = n, a / np.sqrt(3.0)
+    elif magnitude:
+        normal_part = float(magnitude) * abs(float(along @ n))
+    else:
+        return None
+    if abs(float(along @ n)) < ROW_CONTOUR_MIN_COS:
+        return None
+    if structure == 'hcp':
+        volume = np.sqrt(3.0) / 4.0 * a * a * float(cascade['lat_c'])
+    else:
+        volume = a ** 3 / (4.0 if structure == 'fcc' else 2.0)
+    points = np.array([ln['eq'].points()[0].r for ln in lines], float)
+    if box is not None:
+        points = _minimum_span_unwrap(points, box)
+        size = np.asarray(box, float)
+        active = size > 0
+        shift = np.zeros(3)
+        shift[active] = size[active] * np.rint((points.mean(axis=0) - centre)[active] / size[active])
+        points = points - shift
+    if len(extra_points):
+        points = np.vstack([points, extra_points])
+    points = points - np.outer((points - centre) @ n / float(along @ n), along)
+    first = np.linalg.svd(n[None])[2][1:]
+    fit = row_closed_contour((points - centre) @ first.T, volume / normal_part)
+    if fit is None:
+        return None
+    outline, area, info = fit
+    return np.asarray(centre) + outline @ first, area, info
+
+
 def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, cascade, hulls, loops, orient,
                           orient_full, alpha_value=0.01, inflation_factor=-0.2, is_significant=None,
                           loop_index=None,  # NEW: Sequential loop index (0, 1, 2...)
@@ -1599,11 +1659,6 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
         # Define the projection plane
         projection_source = 'approximate'
         projection_reason = 'no_habit_plane'
-        # Accept habit plane for projection if confidence is high/medium,
-        # or if angle deviation is within an expanded tolerance (e.g., <= 15°)
-        angle_accept_tol_deg = 15.0
-        accepted_by_angle_tol = False
-        
         accept_habit = False
         
         if habit_plane_data:
@@ -1620,12 +1675,8 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
             plane_normal = habit_plane_data['normal']
             planePoint = Point(habit_plane_data['center'])
             projection_source = 'habit_plane'
-            if accepted_by_angle_tol and habit_plane_data:
-                projection_reason = f"accepted_by_angle_tol (dev={habit_plane_data.get('angle_deviation', float('nan')):.1f}° ≤ {angle_accept_tol_deg:.1f}°)"
-                logger.info(f"    Projection: habit {habit_plane_data['crystal_plane']['family']} [{projection_reason}]")
-            else:
-                projection_reason = f"confidence={habit_plane_data['confidence']}"
-                logger.info(f"    Projection: habit {habit_plane_data['crystal_plane']['family']} [{projection_reason}]")
+            projection_reason = f"confidence={habit_plane_data['confidence']}"
+            logger.info(f"    Projection: habit {habit_plane_data['crystal_plane']['family']} [{projection_reason}]")
         else:
             # Fall back to the original method
             planePoint = Point(np.mean(pointsArLines, axis=0))
@@ -1690,8 +1741,23 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
         if border_selection is not None:
             contour_checks['border_selection'] = border_selection
 
+        burgers_info = infer_burgers(comp_lines=compBorderLines, loop_points_coplanar=None,
+                                     habit_plane_data=habit_plane_data, orient_full=orient_full,
+                                     cascade=cascade, cid=cid)
+
+        # A loop of known translation: every row owns the same area of the plane, so the contour is closed
+        # on the number of rows. Other components keep the hull of their rim lines.
+        row_rim = None
+        if contour_source_lines and habit_plane_override is None:
+            row_rim = _row_rim(contour_source_lines, _adopted_pts, cascade, orient_full, burgers_info,
+                               plane_normal, planePoint.r, box_size if use_pbc else None)
+        if row_rim is not None:
+            current_hull_vertices_3d, hull_area_calculated, contour_checks['row_closed'] = row_rim
+            contour_checks['method'] = 'row_closed'
+            inflation_factor = 0.0
+
         # Calculate Alpha Shape or Convex Hull (same as before)
-        if alpha_value is not None and alpha_value > 0:
+        elif alpha_value is not None and alpha_value > 0:
             try:
                 alpha_source_points = pointsArLines
                 # The rim lines alone lose the interior triangles of a large loop at this alpha (a
@@ -1792,11 +1858,6 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
         contour_checks['before_offset'] = contour_consistency(
             points2d, project_onto_plane(current_hull_vertices_3d, plane_normal, planePoint.r))
 
-        # Store the calculated hull area
-        if cid not in hulls:
-            hulls[cid] = []
-        hulls[cid].append(hull_area_calculated)
-
         # Re-project the selected 3D hull vertices onto the plane
         loop_points_3d_coplanar = list(map(
             lambda pt_3d: Point(pt_3d).projected_on(normalPlane).r,
@@ -1816,6 +1877,9 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
         if len(loop_points_3d_coplanar) >= 3:
             inflated_points = inflate_loop_curve(loop_points_3d_coplanar, plane_normal, inflation_factor)
             loop_points_3d_coplanar = inflated_points
+            # length, area and diameter all belong to the reported contour
+            hull_area_calculated = enclosed_area(loop_points_3d_coplanar, plane_normal)
+        hulls.setdefault(cid, []).append(hull_area_calculated)
 
         contour_checks['after_offset'] = contour_consistency(
             points2d, project_onto_plane(np.asarray(loop_points_3d_coplanar), plane_normal, planePoint.r),
@@ -1847,20 +1911,6 @@ def process_hull_and_loops(cid, comp_obj, compBorderLines, nn1, isHullArea, casc
             points = np.array(loop_points_3d_coplanar)
             diffs = np.diff(points, axis=0, append=points[0:1])
             loop_length = np.sum(np.sqrt(np.sum(diffs**2, axis=1)))
-
-        # Hybrid Burgers inference (additive fields only; existing keys unchanged).
-        # NOTE: The FCC Shockley-pair dissociation detector previously ran
-        # here. It has been moved out of the interior pipeline and is now
-        # available as an external post-processor; see
-        # scripts/postprocess_dissociation.py.
-        burgers_info = infer_burgers(
-            comp_lines=compBorderLines,
-            loop_points_coplanar=loop_points_3d_coplanar,
-            habit_plane_data=habit_plane_data,
-            orient_full=orient_full,
-            cascade=cascade,
-            cid=cid,
-        )
 
         # Calculate character analysis of actual loop segments
         loop_segment_analysis = None
@@ -2226,7 +2276,31 @@ def filter_contained_loops(cluster_loops, plane_dist_tol=4.0, overlap_threshold=
             
     return kept_loops
 
-def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullArea=True, min_loops_to_plot=2, max_plots=5, limit=None, low_memory=False, alpha_value=0.001, inflation_factor=-0.2, debug_hull=True, use_habit_plane_loops=True, debug_habit_plane=False, plot_segment_character=False, color_segments_by_character=False, classification_backend="standard", vac_assoc_line_dist_max=1.30, vac_assoc_angle_max_deg=25.0, vac_assoc_followup_dist_mult=1.35, filter_contained_loops_mode=None, dist_thresh_multiplier=None, auto_crossover_n=AUTO_CROSSOVER_N, resolve_hcp_displacement=True, composite_plane="fitted"):
+def order_cluster_members(cascade):
+    """List the members of each cluster in an order fixed by their positions relative to the cluster.
+
+    Collinear lines are merged one after another, and near a limit the result depends on which comes first. The order
+    of the defects in the file, and hence the position of the box, must not decide that. The atoms and the site of one
+    dumbbell or displaced atom stay together. The direction is oblique to every lattice row, so sites do not tie.
+    """
+    ends = np.asarray(cascade.get('co_defects') or [0])
+    box = np.asarray(cascade.get('box', [0, 0, 0]), dtype=float)
+    direction = np.array([1.0, 0.6180339887, 0.3247179572])
+    for cid, members in cascade['clusters'].items():
+        members = np.sort(np.asarray(members, dtype=int))
+        if len(members) < 2:
+            continue
+        x = np.asarray([cascade['coords'][i][:3] for i in members], dtype=float)
+        for k in np.flatnonzero(box > 0):  # unwrap about the periodic mean
+            centre = np.angle(np.exp(2j * np.pi * x[:, k] / box[k]).mean()) * box[k] / (2 * np.pi)
+            x[:, k] -= centre + box[k] * np.round((x[:, k] - centre) / box[k])
+        _, first, group = np.unique(np.searchsorted(ends, members, side='right'), return_index=True, return_inverse=True)
+        alone = members >= ends[-1]
+        key = np.where(alone, x @ direction, (x @ direction)[first][group.ravel()])
+        cascade['clusters'][cid] = members[np.lexsort((members, key))].tolist()
+
+
+def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullArea=True, min_loops_to_plot=2, max_plots=5, limit=None, low_memory=False, alpha_value=0.001, inflation_factor=-0.2, debug_hull=True, use_habit_plane_loops=True, debug_habit_plane=False, plot_segment_character=False, color_segments_by_character=False, classification_backend="fast2", vac_assoc_line_dist_max=1.30, vac_assoc_angle_max_deg=25.0, vac_assoc_followup_dist_mult=1.35, filter_contained_loops_mode=None, dist_thresh_multiplier=None, auto_crossover_n=AUTO_CROSSOVER_N, resolve_hcp_displacement=True, composite_plane="fitted"):
     """
     Process a single cascade using the specified method.
     
@@ -2270,10 +2344,11 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
         dist_thresh_multiplier = 1.5 if structure == 'hcp' else 1.0
 
     # Prepare cascade data
+    order_cluster_members(cascade)
     cascade['eigen_features'] = {}
     for cid in cascade['cluster_sizes']:
         cascade['eigen_features'][cid] = {}
-        cascade['eigen_features'][cid]['coords'] = (np.array(cascade['coords'])[cascade['clusters'][cid], :3]).tolist()
+        cascade['eigen_features'][cid]['coords'] = [list(map(float, cascade['coords'][i][:3])) for i in cascade['clusters'][cid]]
     
     n_plots = 0
     # Set up parameters
@@ -2281,8 +2356,8 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
     nn1_raw, _, _ = get_nn_distances(cascade)
     nn1 = nn1_raw + 0.05
     borderSizes = {}
-    totalBorderDefects = cascade['n_defects']
-    totalReduction = 0
+    # Interior rows, counted apart: interstitial and vacancy loops belong to two populations.
+    interior = {'interstitial': 0, 'vacancy': 0}
     hulls = {}
     loops = {}
     borderPoints = {}
@@ -2621,12 +2696,13 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
                         break
                     _lines = [distLines[i] for i in _d['members']]
                     _before = len(loops.get(cid, []))
+                    _size = _keep_large_hcp(_d['n'], _lines, cascade, cid, loop_type)
                     from .lines_misc import get_current_crystal_physics as _gccp
                     _emit_projected_loop(cid, cascade, hulls, loops, _lines, _d['test'], _d['b'],
                                          parent_tbl.unit(_d.get('projection_b') or _d['b']), parent_tbl,
                                          _gccp(cascade), nn1, isHullArea,
                                          alpha_value, inflation_factor, debug_hull, line_source, loop_type,
-                                         _d['n'], f"family_{_d['route']}:{loop_counter}")
+                                         _size, f"family_{_d['route']}:{loop_counter}")
                     if len(loops.get(cid, [])) > _before:
                         _lp = loops[cid][-1]
                         _lp['parent_resultant'] = dict(_d['resultant'] or {}, label=_d['b'],
@@ -2641,7 +2717,7 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
                         _record_reading(_lp, _d.get('reading'), _lines, parent_tbl, cascade, cid)
                         if _sheets is not None:
                             _lp['sheet'] = _sheet_record(_sheets, _d['members'])
-                        comp_n_sia_map.setdefault(cid, {})[_lp['comp_label']] = _d['n']
+                        comp_n_sia_map.setdefault(cid, {})[_lp['comp_label']] = _size
                         loop_counter += 1
                 for compIndex, (comp, compSz) in enumerate(comps_list):
                     if compSz < MIN_SIZE_FOR_LOOP:
@@ -2674,6 +2750,8 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
                         _line_count_size = totalSize
                         if _sheets is not None:
                             totalSize = max(totalSize, len(_line_survivors(compLines, cascade, cid)[1]))
+                        else:
+                            totalSize = _keep_large_hcp(totalSize, compLines, cascade, cid, loop_type)
 
                         if totalSize < MIN_SIZE_FOR_LOOP:
                             continue
@@ -2763,6 +2841,8 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
                             totalSize = _line_count_size = _component_size_for_loop(compLines, loop_type)
                             if _sheets is not None:
                                 totalSize = max(totalSize, len(_line_survivors(compLines, cascade, cid)[1]))
+                            else:
+                                totalSize = _keep_large_hcp(totalSize, compLines, cascade, cid, loop_type)
                             if totalSize < MIN_SIZE_FOR_LOOP:
                                 continue
 
@@ -2972,8 +3052,7 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
                 cascade['savi'][cid] = {}
             cascade['savi'][cid]['comp_n_sia'] = comp_n_sia_map[cid]
         borderSizes[cid] -= reduction
-        totalBorderDefects -= reduction
-        totalReduction += reduction
+        interior[loop_type] += reduction
         
         # Filter out smaller loops contained within larger loops
         if cid in loops and filter_contained_loops_mode == 'full':
@@ -3029,17 +3108,8 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
         # orientation labels are assigned correctly regardless.
         if _pbc_saved is not None:
             _pbc_restore_cluster(cascade, cid, _pbc_saved)
-            # Wrap derived loop/border points back into [0, box)
+            # A contour stays in one image, outside the cell where the loop crosses a face.
             box = cascade.get('box', [0, 0, 0])
-            for loop_data in loops.get(cid, []):
-                for key in ('points',):
-                    pts = loop_data.get(key)
-                    if pts is not None and len(pts) > 0:
-                        arr = np.asarray(pts, dtype=float)
-                        for dim in range(3):
-                            if box[dim] > 0:
-                                arr[:, dim] = arr[:, dim] % box[dim]
-                        loop_data[key] = arr
             bp_list = borderPoints.get(cid, [])
             if len(bp_list) > 0:
                 arr = np.asarray(bp_list, dtype=float)
@@ -3061,6 +3131,10 @@ def bhransha_vivechan(cascade, method=DEFAULT_METHOD, isPlotData=False, isHullAr
     cascade['components'] = compLinesAll
     cascade['border_points'] = borderPoints
     cascade['bulk_points'] = bulkPoints if method in ["fast", "fast2", "gpu", "cuda", "kdtree", "auto"] else {}
+    # Frenkel pairs are the smaller of the two populations; so are the pairs left outside loop interiors.
+    totalReduction = sum(interior.values())
+    n_sia, n_vac = (int(cascade.get(k, cascade['n_defects'])) for k in ('n_sia', 'n_vac'))
+    totalBorderDefects = min(n_sia - interior['interstitial'], n_vac - interior['vacancy'])
     cascade['n_reduction'] = totalReduction
     cascade['n_boundary'] = totalBorderDefects
     cascade['border_sizes'] = borderSizes

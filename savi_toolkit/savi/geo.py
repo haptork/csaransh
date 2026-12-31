@@ -609,17 +609,3 @@ class Movement(object):
         else:
             minc.dr = -self.dr
         return minc
-    def composed(self, first_movement):
-        mnew = copy.deepcopy(self)
-        if self.q != None:
-            if first_movement.q != None:
-                mnew.q = qmul(self.q,first_movement.q)
-            mnew.dr = self.dr + qrotate(self.q,first_movement.dr)
-        elif first_movement.q != None:
-            mnew.q = first_movement.q
-            mnew.dr = self.dr + first_movement.dr
-        return mnew
-    def is_pure_translation(self):
-        return self.q == None or abs(self.q[0] - 1) < 1e-12
-
-

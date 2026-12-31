@@ -14,7 +14,7 @@ Backends:
 
 import numpy as np
 import logging
-from scipy.sparse import lil_matrix
+from scipy.sparse import csr_matrix, lil_matrix
 
 logger = logging.getLogger(__name__)
 
@@ -235,21 +235,6 @@ def _line_line_distance_batch(r1, t1, r2, t2):
         dist[parallel_mask] = np.sqrt(np.sum(cross_dt * cross_dt, axis=1))
 
     return dist
-
-
-def _point_line_distance_batch(points, line_r, line_t):
-    """Distance from each point to a single line.
-
-    Args:
-        points: (m, 3) point coordinates
-        line_r: (3,) line position
-        line_t: (3,) line direction (unit)
-    Returns: (m,) distances
-    """
-    dp = points - line_r  # (m, 3)
-    proj = np.outer(np.dot(dp, line_t), line_t)  # (m, 3)
-    perp = dp - proj  # (m, 3)
-    return np.sqrt(np.sum(perp * perp, axis=1))
 
 
 def _line_angle_batch(t1, t2):
@@ -495,41 +480,36 @@ def cook_pairwise_cuda(arrays, distTol):
 # Sparse matrix population (shared post-processing)
 # ---------------------------------------------------------------------------
 
+def _entries_to_lil(entries, n, dtype):
+    """Square sparse matrix from (i, j, value) or (i, j) entries. The last entry of a pair holds."""
+    if len(entries) == 0:
+        return lil_matrix((n, n), dtype=dtype)
+    table = np.asarray(entries, dtype=float)
+    rows, cols = table[:, 0].astype(np.int64), table[:, 1].astype(np.int64)
+    values = table[:, 2].astype(dtype) if table.shape[1] > 2 else np.ones(len(table), dtype=dtype)
+    last = len(table) - 1 - np.unique((rows * n + cols)[::-1], return_index=True)[1]
+    last = last[values[last] != 0]
+    return csr_matrix((values[last], (rows[last], cols[last])), shape=(n, n)).tolil()
+
+
 def _populate_sparse_matrices(pairwise_result, totalLines, nPoints_standard, n_main, n_free_is, low_memory=False):
     """Convert pairwise result into the same dict format as cookLineAttrs returns."""
     float_dtype = np.float16 if low_memory else np.float32
 
-    res = {
+    def matrix(name, dtype):
+        return _entries_to_lil(pairwise_result[name], totalLines, dtype)
+
+    return {
         'nPoints': nPoints_standard,
         'nMain': n_main,
         'nfreeIs': n_free_is,
-        'adjacencyDist': lil_matrix((totalLines, totalLines), dtype=float_dtype),
-        'adjacencyDistParOnly': lil_matrix((totalLines, totalLines), dtype=float_dtype),
-        'adjacencyDistPar': lil_matrix((totalLines, totalLines), dtype=float_dtype),
-        'adjacencyAng': lil_matrix((totalLines, totalLines), dtype=np.int8),
-        'adjacencyAngAligned': lil_matrix((totalLines, totalLines), dtype=np.int8),
-        'adjacencyLineType': lil_matrix((totalLines, totalLines), dtype=bool),
+        'adjacencyDist': matrix('adj_dist', float_dtype),
+        'adjacencyDistParOnly': matrix('adj_dist_par_only', float_dtype),
+        'adjacencyDistPar': matrix('adj_dist_par', float_dtype),
+        'adjacencyAng': matrix('adj_ang', np.int8),
+        'adjacencyAngAligned': matrix('adj_ang_aligned', np.int8),
+        'adjacencyLineType': matrix('adj_line_type', bool),
     }
-
-    for i, j, v in pairwise_result['adj_dist']:
-        res['adjacencyDist'][i, j] = float_dtype(v)
-
-    for i, j, v in pairwise_result['adj_dist_par']:
-        res['adjacencyDistPar'][i, j] = float_dtype(v)
-
-    for i, j, v in pairwise_result['adj_dist_par_only']:
-        res['adjacencyDistParOnly'][i, j] = float_dtype(v)
-
-    for i, j, v in pairwise_result['adj_ang']:
-        res['adjacencyAng'][i, j] = v
-
-    for i, j, v in pairwise_result['adj_ang_aligned']:
-        res['adjacencyAngAligned'][i, j] = v
-
-    for i, j in pairwise_result['adj_line_type']:
-        res['adjacencyLineType'][i, j] = True
-
-    return res
 
 
 # ---------------------------------------------------------------------------

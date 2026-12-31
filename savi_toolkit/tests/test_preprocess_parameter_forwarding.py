@@ -28,19 +28,19 @@ class PreprocessInputs(unittest.TestCase):
 
     def test_population_audit_uses_anuvikar_count_and_its_contract(self):
         # WP 8: the audit no longer opens the frame; it uses AnuVikar's n_atoms_read.
-        from savi.easy import _audit_hcp_population
+        from savi.easy import _audit_population
         info=dict(structure='hcp',xyz_file_type='LAMMPS-XYZ',xyz_column_start=2,
                   n_cells_x=4,n_cells_y=4,n_cells_z=4,is_ref=False)
         cfg=dict(ignore_boundary_defects=False)
         cascade=lambda **k:dict(dict(n_atoms_read=257,box=[10,4*17.3205/4*1.0,16],n_sia=1,n_vac=0),**k)
-        c=cascade();a=_audit_hcp_population(info,c,cfg)
+        c=cascade();a=_audit_population(info,c,cfg)
         self.assertEqual((a['status'],a['atom_count'],a['site_count']),('passed',257,256))
-        self.assertEqual(c['hcp_population_audit'],a)
+        self.assertEqual(c['population_audit'],a)
         for change in [dict(structure='bcc'),dict(is_ref=True),dict(n_cells_z=-1),dict(xyz_column_start=3)]:
-            self.assertIsNone(_audit_hcp_population(dict(info,**change),cascade(),cfg))
-        self.assertIsNone(_audit_hcp_population(info,cascade(),{}))
-        self.assertIsNone(_audit_hcp_population(info,cascade(),dict(cfg,all_frames=1)))
-        self.assertIsNone(_audit_hcp_population(info,cascade(box=[10,10,16]),cfg))
-        self.assertIsNone(_audit_hcp_population(info,cascade(n_atoms_read=-1),cfg))
+            self.assertIsNone(_audit_population(dict(info,**change),cascade(),cfg))
+        self.assertIsNone(_audit_population(info,cascade(),{}))
+        self.assertIsNone(_audit_population(info,cascade(),dict(cfg,all_frames=1)))
+        self.assertIsNone(_audit_population(info,cascade(box=[10,10,16]),cfg))
+        self.assertIsNone(_audit_population(info,cascade(n_atoms_read=-1),cfg))
         with self.assertRaisesRegex(RuntimeError,'conservation failed'):
-            _audit_hcp_population(info,cascade(n_sia=3),cfg)
+            _audit_population(info,cascade(n_sia=3),cfg)

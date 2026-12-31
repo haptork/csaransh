@@ -187,3 +187,96 @@ def classify_loop(loop):
     for segment in composite.get('segments', []):
         if segment.get('cls') == 'unresolved':
             segment['burgers_evidence_class'] = segment_class(segment, composite)
+
+
+def net_shift(loop):
+    """Net basal shift of a two-layer contour in units of a: 0 is <c>, 1 is <c+a>.
+
+    Measured twice, from the half-step members (bond classes) and from the displaced atom-site pairs. Returns the
+    measurements that exist: dict(members=..., pairs=...)."""
+    import math
+    reading = loop.get('burgers_reading') or {}
+    e3 = reading.get('e3') or {}
+    out = {}
+    if e3.get('t_over_a') is not None:
+        out['members'] = float(e3['t_over_a'])
+    angle = dict((k, v) for k, v in reading.get('e1_angles') or []).get('<c>')
+    if angle is not None and e3.get('b'):
+        c_over_a = abs(float(e3['b'][2])) * out['members'] / max(math.hypot(*e3['b'][:2]), 1e-9) if out.get('members') else None
+        if c_over_a:
+            out['pairs'] = c_over_a * math.tan(math.radians(float(angle)))
+    return out
+
+
+def likely_family(loop, half_share=None):
+    """The most likely family of a contour that keeps no single Burgers vector, with a percentage.
+
+    One extra basal layer (hcp_layer_patches): the faulted loop c/2+p. The percentage is the share of its readings
+    that are half-steps 1/6<20-23>.
+    Two layers: the net basal shift lies between <c> (0) and <c+a> (1). The nearer one is named, 'dissociated' when
+    most members are half-steps, and the percentage is how far the shift lies towards it. It is a position between
+    the two perfect vectors, not a probability. ``agree`` tells whether both measurements name the same family."""
+    reading = loop.get('burgers_reading') or {}
+    if loop.get('burgers_method') == 'layer_patch_domains' or loop.get('layer_patch'):
+        n = int((loop.get('parent_resultant') or {}).get('members') or (loop.get('layer_patch') or {}).get('n_readings') or 0)
+        return dict(family='c/2+p', label='c/2+p', percent=None if half_share is None else round(100 * half_share),
+                    readings=n, basis='one_layer_half_steps')
+    annotation = loop.get('burgers_annotation') or {}
+    if annotation.get('status') in ('tentative_half_step', 'partial_outside_mode') and annotation.get('family'):
+        return dict(family=annotation['family'], label=annotation['family'],
+                    percent=None if half_share is None else round(100 * half_share),
+                    readings=int(annotation.get('members') or 0), basis='member_half_steps')
+    shift = net_shift(loop)
+    if not shift:
+        family = contour_class(annotation).get('family') or reading_family(annotation)
+        return dict(family=family, label=family, percent=None, readings=0, basis='nearest_parent') if family else None
+    values = [min(max(v, 0.0), 1.0) for v in shift.values()]
+    x = sum(values) / len(values)
+    family = 'c+a' if x > 0.5 else 'c'
+    e3 = reading.get('e3') or {}
+    split = 2 * int(e3.get('n_half_steps') or 0) > int(e3.get('n') or 0)
+    return dict(family=family, label=('dissociated ' if split else '') + '<' + family + '>', percent=round(100 * max(x, 1 - x)),
+                net_shift_over_a={k: round(v, 3) for k, v in shift.items()}, agree=len({v > 0.5 for v in values}) == 1,
+                readings=int(e3.get('n') or 0), basis='net_shift')
+
+
+def annotate_likely(cascade):
+    """Write ``burgers_likely`` on every contour without a single assigned vector. Types and lengths stay."""
+    from .hcp_layer_patches import cluster_readings, contour_readings
+    from .lines_misc import get_parent_table
+    table = get_parent_table(cascade)
+    if table is None or not table.zigzag_rows:
+        return
+    for cid, group in (cascade.get('loops') or {}).items():
+        readings = None
+        for loop in group:
+            loop.pop('burgers_likely', None)
+            if loop.get('burgers_type') not in ('||#', 'undetermined', 'c-type, transformed'):
+                continue
+            if readings is None:
+                readings = cluster_readings(cascade, cid, table) if cid in (cascade.get('clusters') or {}) else []
+            named = [m for m in contour_readings(loop, readings) if m[1]]
+            half = sum(bool(table.is_variant(m[1])) for m in named)
+            out = likely_family(loop, half / len(named) if named else None)
+            if out:
+                loop['burgers_likely'] = out
+
+
+def report_sizes(cascade):
+    """Set ``component_size`` of an HCP interstitial contour to its extra atoms: the surviving interstitials among its
+    own atoms, at most the net content of the cluster. The line count minus attached sites is too low, or negative,
+    where most rows carry displaced pairs. Runs after every rule that reads the size, so it changes only the report."""
+    if cascade.get('structure') != 'hcp' or not cascade.get('coords'):
+        return
+    rows = cascade['coords']
+    for cid, group in (cascade.get('loops') or {}).items():
+        net = (cascade.get('cluster_sizes') or {}).get(cid)
+        for loop in group:
+            if loop.get('loop_type') != 'interstitial' or loop.get('component_size') is None:
+                continue
+            atoms = sum(1 for i in {int(i) for i in loop.get('coord_indices') or []}
+                        if rows[i][3] == 1 and len(rows[i]) > 5 and rows[i][5] == 1)
+            if net is not None:
+                atoms = min(atoms, max(int(net), 0))
+            if atoms > loop['component_size']:
+                loop['component_size'] = atoms

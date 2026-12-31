@@ -219,3 +219,48 @@ const avi::Coords &avi::NextExpected::incrementHcp() {
   }
   return _cur;
 }
+
+// Sites of one cell on the planes x = 0 and x = 1/2, as (y, z) rows sorted by y.
+static const std::vector<std::array<double, 2>> &cellRows(char lattice, int half) {
+  using Rows = std::array<std::vector<std::array<double, 2>>, 2>;
+  static const Rows bcc{{{{{0., 0.}}}, {{{.5, .5}}}}};
+  static const Rows fcc{{{{{0., 0.}}, {{.5, .5}}}, {{{0., .5}}, {{.5, 0.}}}}};
+  static const Rows hcp{{{{{0., 0.}}, {{2. / 3., .5}}}, {{{1. / 6., .5}}, {{.5, 0.}}}}};
+  return (lattice == 'h' ? hcp : lattice == 'f' ? fcc : bcc)[half];
+}
+
+avi::Coords avi::NextExpected::periodicSite() const {
+  const auto &row = cellRows(lattice, _walk[0] % 2)[_walk[2]];
+  return Coords{{_min[0] + 0.5 * _walk[0], _min[1] + _walk[1] + row[0],
+                 _min[2] + _walk[3] + row[1]}};
+}
+
+void avi::NextExpected::setPeriodic(Coords origin, std::array<int, 3> cells) {
+  _min = origin;
+  _cells = cells;
+  _walk = {{0, 0, 0, 0}};
+  _cur = periodicSite();
+}
+
+const avi::Coords &avi::NextExpected::nextPeriodic() {
+  if (++_walk[3] >= _cells[2]) {
+    _walk[3] = 0;
+    if (++_walk[2] >= int(cellRows(lattice, _walk[0] % 2).size())) {
+      _walk[2] = 0;
+      if (++_walk[1] >= _cells[1]) {
+        _walk[1] = 0;
+        ++_walk[0];
+      }
+    }
+  }
+  if (allMax()) // sentinel after the last site
+    for (int d = 0; d < 3; ++d) _cur[d] = _min[d] + _cells[d];
+  else
+    _cur = periodicSite();
+  return _cur;
+}
+
+const avi::Coords &avi::NextExpected::next() {
+  if (_cells[0] > 0) return nextPeriodic();
+  return lattice == 'h' ? incrementHcp() : lattice == 'f' ? incrementFcc() : increment();
+}

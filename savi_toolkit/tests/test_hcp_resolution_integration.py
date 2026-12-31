@@ -60,7 +60,7 @@ class ResolutionIntegrationTests(unittest.TestCase):
             stack.enter_context(patch('savi.migrate.migrate_one',side_effect=lambda c:c))
             stack.enter_context(patch('savi.analysis.bhransha_vivechan',side_effect=dislocation))
             stack.enter_context(patch('savi.coord_labels.label_cascade_coordinates',side_effect=lambda c:c))
-            stack.enter_context(patch('savi.easy._audit_hcp_population'))
+            stack.enter_context(patch('savi.easy._audit_population'))
             stack.enter_context(patch('savi.hcp_complexes.annotate_hcp_components'))
             common=dict(material=dict(structure='hcp',lat_param=1.,lat_c=1.6),output_dir=tmp,visualize=False,dislocations_only=True)
             process_xyz(path,**common)

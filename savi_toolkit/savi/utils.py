@@ -241,125 +241,6 @@ def get_direction_family_description(matched_direction_name, family=None):
         return f'HCP direction {matched_direction_name}'
 
 
-def miller_4index_equivalent(uvtw1, uvtw2):
-    """
-    Check if two 4-index HCP directions are crystallographically equivalent.
-
-    Two directions are equivalent if their canonical forms match.
-
-    Args:
-        uvtw1, uvtw2: 4-index Miller-Bravais directions
-
-    Returns:
-        bool: True if equivalent
-    """
-    c1 = canonicalize_miller_4index(uvtw1)
-    c2 = canonicalize_miller_4index(uvtw2)
-    return c1 == c2
-
-
-def canonicalize_array(arr, for_type1=False):
-    """
-    Apply canonicalization to an array of Miller indices.
-    
-    Args:
-        arr: Array of Miller indices
-        for_type1: If True, use type1 canonicalization (abs+sort), 
-                  else use typeSigned canonicalization (sign convention)
-    
-    Returns:
-        Array of canonicalized indices
-    """
-    arr = np.asarray(arr)
-    canonicalize_func = canonicalize_miller_type1 if for_type1 else canonicalize_miller
-    
-    if arr.ndim == 1:
-        # Single Miller index
-        return np.array(canonicalize_func(arr))
-    else:
-        # Array of Miller indices
-        out = []
-        for row in arr:
-            out.append(canonicalize_func(row))
-        return np.array(out)
-
-
-def print_loop_analysis(cascade, cid=None, detailed=True):
-    """
-    Print detailed analysis of loops with the new parameters.
-    
-    Args:
-        cascade: Cascade data with loop information
-        cid: Specific cluster ID to analyze (None for all)
-        detailed: Whether to print detailed information
-    """
-    if 'loops' not in cascade:
-        logger.info("No loop data available")
-        return
-
-    loops_data = cascade['loops']
-    
-    if cid is not None:
-        # Analyze specific cluster
-        if str(cid) not in loops_data:
-            logger.info(f"No loops found for cluster {cid}")
-            return
-        loops_data = {str(cid): loops_data[str(cid)]}
-    
-    logger.info("=== Loop Analysis ===\n")
-    
-    for cluster_id, loops in loops_data.items():
-        logger.info(f"Cluster {cluster_id}:")
-        logger.info(f"  Number of loops: {len(loops)}")
-        
-        for i, loop in enumerate(loops):
-            logger.info(f"\n  Loop {i+1}:")
-            logger.info(f"    Significance: {'Yes' if loop.get('is_significant', True) else 'No'}")
-            logger.info(f"    Orientation: {loop.get('orient', 'N/A')}")
-            logger.info(f"    Number of points: {len(loop.get('points', []))}")
-            
-            # Original parameter
-            logger.info(f"    Actual perimeter: {loop.get('length', 0):.3f} Å")
-            
-            # New parameters
-            hull_area = loop.get('hull_area', 0)
-            logger.info(f"    Hull area: {hull_area:.3f} Ų")
-            
-            # Circular approximation parameters
-            logger.info(f"    Circular approximation (same area):")
-            logger.info(f"      - Circumference: {loop.get('circular_length', 0):.3f} Å")
-            logger.info(f"      - Diameter: {loop.get('circular_diameter', 0):.3f} Å")
-            
-            # Maximum diameter
-            logger.info(f"    Maximum diameter (farthest points): {loop.get('max_diameter', 0):.3f} Å")
-            
-            # Ratios for shape analysis
-            if loop.get('circular_length', 0) > 0:
-                perimeter_ratio = loop.get('length', 0) / loop.get('circular_length', 0)
-                logger.info(f"    Perimeter ratio (actual/circular): {perimeter_ratio:.3f}")
-                logger.info(f"      (1.0 = perfect circle, >1.0 = elongated)")
-            
-            if loop.get('circular_diameter', 0) > 0:
-                aspect_ratio = loop.get('max_diameter', 0) / loop.get('circular_diameter', 0)
-                logger.info(f"    Aspect ratio (max diameter/circular diameter): {aspect_ratio:.3f}")
-                logger.info(f"      (1.0 = circular, >1.0 = elongated)")
-        
-        if detailed and len(loops) > 1:
-            # Cluster-level statistics
-            logger.info(f"\n  Cluster Summary:")
-            lengths = [loop.get('length', 0) for loop in loops]
-            circular_lengths = [loop.get('circular_length', 0) for loop in loops]
-            max_diameters = [loop.get('max_diameter', 0) for loop in loops]
-            hull_areas = [loop.get('hull_area', 0) for loop in loops]
-            
-            logger.info(f"    Average actual perimeter: {np.mean(lengths):.3f} Å")
-            logger.info(f"    Average circular perimeter: {np.mean(circular_lengths):.3f} Å")
-            logger.info(f"    Average max diameter: {np.mean(max_diameters):.3f} Å")
-            logger.info(f"    Average hull area: {np.mean(hull_areas):.3f} Ų")
-        
-        logger.info("\n" + "-"*50)
-
-
 def get_loop_dataframe(cascade):
     """
     Extract loop data into a pandas DataFrame for easier analysis.
@@ -412,53 +293,6 @@ def get_loop_dataframe(cascade):
     return pd.DataFrame(loop_records)
 
 
-def compare_loop_shapes(cascade):
-    """
-    Compare loop shapes using the new parameters to identify patterns.
-    
-    Args:
-        cascade: Cascade data with loop information
-    """
-    df = get_loop_dataframe(cascade)
-    if df is None or df.empty:
-        logger.info("No loop data available for comparison")
-        return
-    
-    logger.info("=== Loop Shape Analysis ===\n")
-    
-    # Categorize loops based on shape metrics
-    circular_threshold = 1.1  # Within 10% of circular
-    elongated_threshold = 1.3  # More than 30% deviation
-    
-    circular_loops = df[df['perimeter_ratio'] <= circular_threshold]
-    moderately_elongated = df[(df['perimeter_ratio'] > circular_threshold) & 
-                              (df['perimeter_ratio'] <= elongated_threshold)]
-    highly_elongated = df[df['perimeter_ratio'] > elongated_threshold]
-    
-    logger.info(f"Shape Distribution:")
-    logger.info(f"  Circular (ratio ≤ {circular_threshold}): {len(circular_loops)} loops")
-    logger.info(f"  Moderately elongated ({circular_threshold} < ratio ≤ {elongated_threshold}): {len(moderately_elongated)} loops")
-    logger.info(f"  Highly elongated (ratio > {elongated_threshold}): {len(highly_elongated)} loops")
-    
-    if not df.empty:
-        logger.info(f"\nOverall Statistics:")
-        logger.info(f"  Mean perimeter ratio: {df['perimeter_ratio'].mean():.3f}")
-        logger.info(f"  Mean aspect ratio: {df['aspect_ratio'].mean():.3f}")
-        logger.info(f"  Mean hull area: {df['hull_area'].mean():.3f} Ų")
-        logger.info(f"  Mean max diameter: {df['max_diameter'].mean():.3f} Å")
-        
-        # Group by significance
-        if 'is_significant' in df.columns:
-            logger.info(f"\nBy Significance:")
-            for sig in [True, False]:
-                sig_df = df[df['is_significant'] == sig]
-                if not sig_df.empty:
-                    logger.info(f"  {'Significant' if sig else 'Non-significant'} loops:")
-                    logger.info(f"    Count: {len(sig_df)}")
-                    logger.info(f"    Mean perimeter ratio: {sig_df['perimeter_ratio'].mean():.3f}")
-                    logger.info(f"    Mean aspect ratio: {sig_df['aspect_ratio'].mean():.3f}")
-                    logger.info(f"    Mean area: {sig_df['hull_area'].mean():.3f} Ų")
-
 def project_onto_plane(points, normal, point_on_plane):
     """
     Project points onto a plane defined by normal and point_on_plane.
@@ -497,37 +331,6 @@ def project_onto_plane(points, normal, point_on_plane):
     projected_points = points_relative @ transform
 
     return projected_points
-
-def plot_convex_hull(points_2d):
-    """
-    Plot the convex hull of a set of 2D points.
-    
-    Args:
-        points_2d: 2D array of points
-    """
-    import matplotlib.pyplot as plt
-    hull = ConvexHull(points_2d)
-    plt.plot(points_2d[:,0], points_2d[:,1], 'o')
-    for simplex in hull.simplices:
-        plt.plot(points_2d[simplex, 0], points_2d[simplex, 1], 'k-')
-    plt.show()
-
-def componentDefectSizes(comp, lines):
-    """
-    Calculate the total defect count in a component.
-    
-    Args:
-        comp: Component to analyze
-        lines: List of lines
-        
-    Returns:
-        Total defect count
-    """
-    sz = 0
-    for lnIndex in comp:
-        if lnIndex < len(lines) and 'defectCount' in lines[lnIndex]:
-            sz += lines[lnIndex]['defectCount']
-    return sz
 
 def linesSizes(lines):
     """
@@ -792,50 +595,6 @@ def inflate_loop_curve(points, normal_vector, inflation_factor=0.2):
         inflated_points[i] = points_array[i] + local_normal * inflation_factor
     
     return inflated_points
-
-def unwrap_coordinates_nocurve(points, box_size):
-    """
-    Unwrap coordinates across periodic boundaries to ensure continuous structures.
-    
-    Args:
-        points: Array of 3D points
-        box_size: Size of the simulation box (either scalar or [x,y,z])
-        
-    Returns:
-        Unwrapped coordinates
-    """
-    if len(points) < 2:
-        return np.array(points)
-    
-    # Handle different box_size formats
-    if isinstance(box_size, (int, float)):
-        box_size = np.array([box_size, box_size, box_size])
-    else:
-        box_size = np.array(box_size)
-    
-    # Convert to numpy array if not already
-    points_array = np.array(points)
-    unwrapped = np.copy(points_array)
-    
-    # Start with the first point as reference
-    for i in range(1, len(points_array)):
-        # Calculate the difference between current point and previous point
-        diff = points_array[i] - unwrapped[i-1]
-        
-        # Check each dimension for periodic boundary crossing
-        for dim in range(3):
-            # If the absolute difference is more than half the box size,
-            # it likely crossed a boundary
-            if abs(diff[dim]) > 0.5 * box_size[dim]:
-                # Adjust by adding/subtracting one box length in the appropriate direction
-                if diff[dim] > 0:
-                    unwrapped[i, dim] = points_array[i, dim] - box_size[dim]
-                else:
-                    unwrapped[i, dim] = points_array[i, dim] + box_size[dim]
-            else:
-                unwrapped[i, dim] = points_array[i, dim]
-    
-    return unwrapped
 
 def unwrap_coordinates(points, box_size):
     """

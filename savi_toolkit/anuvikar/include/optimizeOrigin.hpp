@@ -12,25 +12,18 @@
 
 namespace avi {
 
-// BCC mean-shift refinement (period = latConst/2 per axis).
+// Mean offset of the atoms from their nearest sites, added to the origin.
 Coords correctOrigin(const std::vector<avi::Coords> &atoms,
-                     avi::Coords origin, double latConst);
+                     avi::Coords origin, double latConst,
+                     const std::string &structure = "bcc",
+                     double latConstC = -1.0);
 
-// General mean-shift refinement via AddOffset; works for BCC/FCC/HCP.
-// Uses the structure's actual axis periods and sub-lattice geometry.
-Coords correctOriginGeneral(const std::vector<avi::Coords> &atoms,
-                            avi::Coords origin, double latConst,
-                            const std::string &structure,
-                            double latConstC = -1.0);
-
-// Coarse-grid search + fine-grid + correctOriginGeneral refinement.
-// Works for any structure (bcc/fcc/hcp).
-Coords estimateOriginGrid(const std::vector<avi::Coords> &atoms,
+// Origin from the phase of the atomic planes along each axis (bcc/fcc/hcp).
+Coords latticePhaseOrigin(const std::vector<avi::Coords> &atoms,
                           double latConst, const std::string &structure,
                           double latConstC = -1.0);
 
-// Original BCC-only estimator (kept for backward compatibility).
-// For HCP/FCC, prefer estimateOriginGrid.
+// latticePhaseOrigin followed by the trimmed mean offset.
 Coords estimateOrigin(const std::vector<avi::Coords> &atoms,
                       const double &latConst,
                       const std::string &structure = "bcc",

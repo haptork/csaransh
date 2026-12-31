@@ -181,8 +181,8 @@ bool avi::FaultSiteMap::get(std::array<long, 3> k, Coords &disp, Coords &site) c
   if (cnt[idx] != 1) return false;
   for (int i = 0; i < 3; i++) {
     disp[i] = d[3 * idx + i];
-    // the WS pass's anchor: wrapped, rounded to 0.1 lattice units
-    site[i] = std::round((o4[i] + 0.5 * k[i]) * 10.0) / 10.0 * a;
+    // the same anchor as the defect sites (periodicAnchor): wrapped, on the measured origin
+    site[i] = std::round((o4[i] + 0.5 * k[i]) * 10000.0) / 10000.0 * a;
   }
   return true;
 }

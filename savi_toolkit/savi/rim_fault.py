@@ -704,7 +704,7 @@ def _rim_split_frank(cascade, FJ, box, const, touch):
     and not already a host of the jump measurement. Every sheet considered is
     listed in ``cascade['rim_split_frank']`` with its verdict."""
     from .fcc_vacancy_frank import _loop_record
-    from .contour_geometry import LOOP_ALPHA, LOOP_INFLATION
+    from .contour_geometry import LOOP_ALPHA, LOOP_INFLATION, one_image
     out = []
     loops = cascade.setdefault('loops', {})
     stale = False
@@ -764,7 +764,7 @@ def _rim_split_frank(cascade, FJ, box, const, touch):
         rec = _loop_record(cascade, host, [], LOOP_ALPHA, LOOP_INFLATION, len(loops.get(key) or []))
         entry = dict(cluster=str(cid), count=len(sheet), plane=[int(x) for x in n], families=0, sides=0, verdict='no_contour')
         if rec is not None:
-            pts = np.asarray(rec['points'], float)
+            pts = one_image(rec['points'], box)
             b6 = 2.0 * n
             near = _seg_dist(_contour_centre(pts) + _mi(FJ[:, :3] - _contour_centre(pts), box), pts, np.roll(pts, -1, axis=0)) <= touch
             sides = _frank_sides(rec, b6, pts, FJ, box, const, near, [])['sides']
@@ -1640,6 +1640,52 @@ def _edge_support(junctions, box, const, step=0.2):
         j['support'] = used
 
 
+def _const(a):
+    return dict(a=a, nn=float(a / np.sqrt(2.0)), d111=float(a / np.sqrt(3.0)), e=float(a / (2.0 * np.sqrt(6.0))),
+                bp=float(a / np.sqrt(6.0)), half_b=float(a / (2.0 * np.sqrt(2.0))),
+                site_area=float(np.sqrt(3.0) * a * a / 4.0), row=float(a * np.sqrt(6.0) / 4.0))
+
+
+def _patch_entry(k, patch, units):
+    """A stream patch as it enters the junction and tetrahedron searches."""
+    return (('patch', int(k)), 0, dict(plane=[int(x) for x in patch['plane']], state='patch', _P=units[:, 4:7],
+                                       _jt=units[:, 2], _J6=np.asarray(patch['variant'], int)), np.zeros(3))
+
+
+def closed_from_patches(cascade):
+    """Closed tetrahedra read from the fault patches alone, and the patches that are their faces.
+
+    A patch within reach of a perfect loop's rim is otherwise read as that rim's ribbon, and a tetrahedron
+    beside a loop would keep or lose its faces with the course of the contour. Four measured faces that close
+    are stronger evidence than a distance, so they are looked for first. Returns (records, patch indices)."""
+    from .fcc_fault_structures import is_covered, on_faces, plane_face_structures, same_object, three_face_structures
+    raw = cascade.get('fault_patches') or []
+    const = _const(float(cascade['lat_param']))
+    box = np.asarray(cascade.get('box', [0, 0, 0]), float)
+    entries = []
+    for k, patch in enumerate(raw):
+        units = np.asarray(patch.get('units') or [], float)
+        if len(units) and patch.get('variant') is not None:
+            entries.append(_patch_entry(k, patch, units))
+    if len(entries) < 3:
+        return [], set()
+    coords = cascade.get('coords')
+    structures = three_face_structures(_junctions(entries, const, box), entries, const, box, coords)
+    found = [st for st in structures if st['closure']['state'] == 'closed'
+             and is_covered(st['closure']['vertices'], entries, const, box)]
+    taken = {(tuple(k), 0) for st in found for k in st['sheets']}
+    found += plane_face_structures(entries, taken, coords, const, box)
+    structures, faces = [], set()
+    for st in found:
+        if same_object(st['closure']['vertices'], [q['closure']['vertices'] for q in structures], box):
+            continue
+        structures.append(st)
+        st['lines'] = None
+        faces |= {int(k[1]) for k in st['sheets']} | set(st['closure']['base']['patches'])
+        faces |= {key[1] for key, _, sd, _ in entries if on_faces(sd['_P'], st['closure']['vertices'], const, box).mean() >= 0.5}
+    return structures, faces
+
+
 def attach_rim_fault_content(cascade, touch_nn=TOUCH_NN):
     """Measure the fault content of the sides of perfect and Frank loops (in place).
 
@@ -1673,9 +1719,7 @@ def attach_rim_fault_content(cascade, touch_nn=TOUCH_NN):
     # position of each bond and not from the last bits of its coordinates, keeps reductions and
     # choices between equals (two components of one size) the same for the same field.
     FJ = FJ[_site_order(FJ[:, :3], a, FJ[:, 3:])]
-    const = dict(a=a, nn=a / np.sqrt(2.0), d111=a / np.sqrt(3.0), e=a / (2.0 * np.sqrt(6.0)), bp=a / np.sqrt(6.0),
-                 half_b=a / (2.0 * np.sqrt(2.0)), site_area=np.sqrt(3.0) * a * a / 4.0, row=a * np.sqrt(6.0) / 4.0)
-    const = {k: float(v) for k, v in const.items()}
+    const = _const(a)
     touch = touch_nn * const['nn']
     faults = cascade.get('shockley_faults') or []
     raw = cascade.get('fault_patches') or []
@@ -1706,6 +1750,12 @@ def attach_rim_fault_content(cascade, touch_nn=TOUCH_NN):
     if len(FJ) and loops:
         D = np.stack([_seg_dist(_contour_centre(pts) + _mi(FJ[:, :3] - _contour_centre(pts), box), pts, np.roll(pts, -1, axis=0))
                       for _, _, _, _, _, pts in loops], axis=1)
+        # the faces of a closed tetrahedron belong to no perfect loop
+        faces = [np.asarray(raw[k]['units'], float)[:, 4:7] for k in sorted(closed_from_patches(cascade)[1])]
+        if faces:
+            P = np.vstack(faces)
+            on_face = np.array([np.linalg.norm(_mi(P - m, box), axis=1).min() < 1e-6 for m in FJ[:, :3]])
+            D[np.ix_(on_face, [kind == 'perfect' for kind, *_ in loops])] = np.inf
         owner = D.argmin(1)
         within = D.min(1) <= touch
     tetrahedra, closed = [], {}
@@ -1799,8 +1849,7 @@ def attach_rim_fault_content(cascade, touch_nn=TOUCH_NN):
         U = np.asarray(raw[k].get('units') or [], float)
         if not len(U):
             continue
-        entries.append((('patch', int(k)), 0, dict(plane=[int(x) for x in f['plane']], state='patch', _P=U[:, 4:7],
-                                                   _jt=U[:, 2], _J6=np.asarray(f['variant'], int)), np.zeros(3)))
+        entries.append(_patch_entry(k, f, U))
     # fault strips of the raw jumps that no loop side and no stream patch holds; a jump inside a
     # loop is known only up to that loop's b, so a strip takes the b of the loop whose contour is nearest
     # Free: every bond that no side holds. Near a contour that leaves the bonds between the two ends
@@ -1877,8 +1926,15 @@ def attach_rim_fault_content(cascade, touch_nn=TOUCH_NN):
     # a second reading of the lines named from the jumps; it adds a note and changes no name
     stacking_support = support(cascade, loops, junctions, box, a)
     # Fit the three measured faces and project their common edges to the predicted base.
-    from .fcc_fault_structures import three_face_structures
+    from .fcc_fault_structures import same_object, three_face_structures
     structures = three_face_structures(junctions, entries, const, box, cascade.get('coords'))
+    sheets = lambda st: {tuple(k) for k in st['sheets']}
+    corners = lambda records: [st['closure']['vertices'] for st in records if st['closure']['state'] == 'closed']
+    # a closed tetrahedron of the patches stands, whatever a loop beside it adds to the junctions
+    first = [st for st in closed_from_patches(cascade)[0]
+             if not same_object(st['closure']['vertices'], [t['vertices'] for t in tetrahedra] + corners(structures), box)]
+    structures = [st for st in structures if st['closure']['state'] == 'closed'
+                  or not any(sheets(st) & sheets(q) for q in first)] + first
     # faces read in pieces: the patches not already in a structure (nor its measured base)
     from .fcc_fault_structures import plane_face_structures
     taken = {(tuple(k), 0) for st in structures for k in st['sheets']}

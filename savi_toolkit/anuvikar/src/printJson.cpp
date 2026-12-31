@@ -38,12 +38,6 @@ void printSingleFeat(const avi::featT &feats, std::ostream &outfile) {
   outfile << "\"angle\": ";
   outfile << "[";
   avi::writeStdAr(std::get<1>(feats), outfile);
-  /*
-  outfile << "],\n";
-  outfile << "\"adjNn2\": ";
-  outfile << "[";
-  avi::writeStdAr(std::get<2>(feats), outfile);
-  */
   outfile << "]\n";
 }
 

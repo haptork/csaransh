@@ -115,7 +115,7 @@ def process_json(json_path, output_dir=None, visualize=True, **kwargs):
     dislocations_only = bool(kwargs.pop('dislocations_only', False))
     strict_ml = bool(kwargs.pop('strict_ml_enrichment', False))
     ml_enrichment_kwargs = kwargs.pop('ml_enrichment_kwargs', None) or {}
-    classification_backend = kwargs.pop('classification_backend', 'standard')
+    classification_backend = kwargs.pop('classification_backend', 'fast2')
     run_ml_enrichment_stage, run_dislocation_stage = _resolve_stage_flags(
         kwargs, dislocations_only=dislocations_only
     )
@@ -417,7 +417,7 @@ def process_xyz(xyz_path, material="W", output_dir=None, visualize=True, *,
     dislocations_only = bool(kwargs.pop('dislocations_only', False))
     strict_ml = bool(kwargs.pop('strict_ml_enrichment', True))
     ml_enrichment_kwargs = kwargs.pop('ml_enrichment_kwargs', None) or {}
-    classification_backend = kwargs.pop('classification_backend', 'standard')
+    classification_backend = kwargs.pop('classification_backend', 'fast2')
     run_ml_enrichment_stage, run_dislocation_stage = _resolve_stage_flags(
         kwargs, dislocations_only=dislocations_only
     )
@@ -553,7 +553,7 @@ def process_xyz(xyz_path, material="W", output_dir=None, visualize=True, *,
     if str(cascade.get('structure', '')).lower() == 'hcp' and 'row_assignment' not in cascade:
         cascade['row_assignment'] = dict(mode=row_assignment, status='not_run')
 
-    _audit_hcp_population(info, cascade, anuvikar_cfg)
+    _audit_population(info, cascade, anuvikar_cfg)
 
     if run_ml_enrichment_stage:
         ml_kwargs = dict(ml_enrichment_kwargs)
@@ -695,15 +695,16 @@ def _resolve_stage_flags(kwargs, dislocations_only=False):
     return run_ml_enrichment_stage, run_dislocation_stage
 
 
-def _audit_hcp_population(info, cascade, config):
-    """Check periodic site conservation before accepting HCP geometry.
+def _audit_population(info, cascade, config):
+    """Check periodic site conservation before accepting the loop geometry.
 
-    Atoms read (AnuVikar's n_atoms_read, the one read of the frame) minus HCP
-    sites (4 per orthogonal cell, explicit cell counts) must equal I-V.
+    Atoms read (AnuVikar's n_atoms_read, the one read of the frame) minus
+    lattice sites (explicit cell counts) must equal I-V.
     Boundary-filtered, reference and multi-frame inputs are outside the contract.
     """
+    structure = str(info.get('structure', '')).lower()
     if (config.get('ignore_boundary_defects', True)
-            or str(info.get('structure', '')).lower() != 'hcp'
+            or structure not in ('bcc', 'fcc', 'hcp')
             or info.get('is_ref') or info.get('isRef') or config.get('all_frames')
             or str(info.get('xyz_file_type', '')).upper() != 'LAMMPS-XYZ'
             or info.get('xyz_column_start') != 2):
@@ -716,15 +717,18 @@ def _audit_hcp_population(info, cascade, config):
     box = cascade.get('box') or []
     if not isinstance(atoms, int) or atoms < 1 or len(box) != 3:
         return None
-    if not math.isclose(box[1]/cells[1], math.sqrt(3)*box[0]/cells[0], rel_tol=.005):
+    ratio = math.sqrt(3) if structure == 'hcp' else 1.
+    if not math.isclose(box[1]/cells[1], ratio*box[0]/cells[0], rel_tol=.005):
         return None
-    sites = 4*math.prod(int(n) for n in cells)
+    sites = (2 if structure == 'bcc' else 4)*math.prod(int(n) for n in cells)
+    if structure != 'hcp' and atoms <= .9*sites:
+        return None                       # part of the box is empty: AnuVikar keeps the observed extent
     actual=int(cascade['n_sia'])-int(cascade['n_vac'])
     audit=dict(status='passed' if actual==atoms-sites else 'failed',atom_count=atoms,site_count=sites,
                expected_net_excess=atoms-sites,reported_net_excess=actual,
-               method='periodic_atom_minus_hcp_site_count')
-    cascade['hcp_population_audit']=audit
+               method='periodic_atom_minus_site_count')
+    cascade['population_audit']=audit
     if audit['status']=='failed':
-        raise RuntimeError(f"HCP population conservation failed: I-V={actual}, atoms-sites={atoms-sites}. "
+        raise RuntimeError(f"{structure.upper()} population conservation failed: I-V={actual}, atoms-sites={atoms-sites}. "
                            "Check lattice/cell inputs and periodic site assignment; geometry is not certified.")
     return audit

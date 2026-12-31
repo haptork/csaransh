@@ -993,6 +993,13 @@ def cell_class(key):
     return 'unresolved'
 
 
+def _member_groups(ends, members):
+    """AnuVikar groups of a cluster in the order of its members (see interface.order_cluster_members), not of the file."""
+    g = np.searchsorted(ends, members, side='right')
+    g = g[np.sort(np.unique(g, return_index=True)[1])]
+    return g[g < len(ends)]
+
+
 def composite_defects(cascade, cid, seed_rows, a, c, slab=None):
     """AnuVikar groups of the object: interstitial groups and vacancies of cluster ``cid``
     linked (within 2 out-of-plane nn) to the seed rows (the loop's members).
@@ -1007,8 +1014,7 @@ def composite_defects(cascade, cid, seed_rows, a, c, slab=None):
     ends = np.asarray(cascade['co_defects'], int)
     starts = np.r_[0, ends[:-1]]
     cl = np.asarray(cascade['clusters'][cid], int)
-    gi = np.unique(np.searchsorted(ends, cl, side='right'))
-    gi = gi[gi < len(ends)]
+    gi = _member_groups(ends, cl)
     box = np.asarray(cascade.get('box', [0, 0, 0]), float)[:3]
     mi = (lambda d: d - box * np.round(d / box)) if np.all(box > 0) else (lambda d: d)
     seed_rows = set(int(i) for i in seed_rows)
@@ -1570,7 +1576,7 @@ def _build_composite(obj, cascade, cid, lp, a, c, min_cells, jackknife, alpha, i
 def composite_outline(xy, alpha, inflation):
     """SAVI's ordinary loop contour on basal points: stable_alpha_shape (largest polygon), exterior
     vertices, closed, inflate_loop_curve with the loop inflation. -> (closed xy (n,2), area, n_pieces)."""
-    from .contour_geometry import stable_alpha_shape
+    from .contour_geometry import enclosed_area, stable_alpha_shape
     from .utils import inflate_loop_curve
     from shapely.geometry import Polygon, MultiPolygon, MultiPoint
     xy = np.asarray(xy, float)
@@ -1600,7 +1606,7 @@ def composite_outline(xy, alpha, inflation):
     P = np.asarray(P3)[:, :2]
     if not np.allclose(P[0], P[-1]):
         P = np.vstack([P, P[:1]])
-    return P, float(shape.area), len(pieces)
+    return P, enclosed_area(np.c_[P, np.zeros(len(P))]), len(pieces)
 
 
 def contains_point(rec, xyz, a, c):
@@ -1709,8 +1715,7 @@ def vacancy_region(cascade, cid, a, c):
     ends = np.asarray(cascade['co_defects'], int)
     starts = np.r_[0, ends[:-1]]
     cl = np.asarray(cascade['clusters'][cid], int)
-    gi = np.unique(np.searchsorted(ends, cl, side='right'))
-    gi = gi[gi < len(ends)]
+    gi = _member_groups(ends, cl)
     box = np.asarray(cascade.get('box', [0, 0, 0]), float)[:3]
     p = a / np.sqrt(3.0)
     vac, sites, n_int, n_pairs = [], [], 0, 0

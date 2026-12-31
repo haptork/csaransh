@@ -20,6 +20,8 @@ lies just past their reach (the most crowded layer of surviving vacancies inside
 free fault patch on the fourth {111}), the object is a closed stacking-fault tetrahedron: its
 three base edges are stair-rods b_F - v as well, and its faces carry no Shockley line.
 """
+from itertools import product
+
 import numpy as np
 
 from .shockley_faults import LATTICE_SLACK, _mi, _unwrap_sheet
@@ -155,6 +157,56 @@ def _closure(record, nodes, variants, entries, apex, axis, edge_dirs, faces_inwa
     return out
 
 
+def on_faces(points, vertices, const, box):
+    """Mask of the bond midpoints inside a tetrahedron or on its faces."""
+    from .rim_fault import _inside_tetrahedron
+    V = np.asarray(vertices, float)
+    m = V.mean(0)
+    return _inside_tetrahedron(m + _mi(np.asarray(points, float) - m, box), V, 0.5 * const['d111'])
+
+
+def is_covered(vertices, entries, const, box):
+    """Whether at least three faces of a tetrahedron are closed by the fault patches on them.
+
+    A face is closed as in ``rim_fault._tetrahedron``: it holds TETRA_FILL of the fault of a full face, with
+    the core of the lines along its edges left out of the area. Three bonds make a faulted site."""
+    from .rim_fault import TETRA_FILL
+    V = np.asarray(vertices, float)
+    centre = V.mean(0)
+    sheets = [(np.asarray(sd['plane'], float) / np.sqrt(3.0), centre + _mi(np.asarray(sd['_P'], float) - centre, box))
+              for key, _, sd, _ in entries if key[0] == 'patch' and sd.get('_P') is not None and len(sd['_P'])]
+    covers = []
+    for apex in range(4):
+        T = np.delete(V, apex, axis=0)
+        n = np.cross(T[1] - T[0], T[2] - T[0])
+        n /= np.linalg.norm(n)
+        edge = float(np.linalg.norm(T[1] - T[0]))
+        inset = max(edge - 2.0 * np.sqrt(3.0) * const['row'], 0.0)
+        count = 0
+        for normal, Q in sheets:
+            if abs(abs(float(normal @ n)) - 1.0) > 1e-3:
+                continue
+            keep = np.abs((Q - T[0]) @ n) < (1.0 + LATTICE_SLACK) * const['d111']
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                side = np.cross(n, T[j] - T[i])
+                side *= np.sign((T.mean(0) - T[i]) @ side) / np.linalg.norm(side)
+                keep &= (Q - T[i]) @ side > -0.2 * const['a']
+            count += int(keep.sum())
+        covers.append(count * const['site_area'] / 3.0 >= TETRA_FILL * np.sqrt(3.0) / 4.0 * inset ** 2 and count > 0)
+    return sum(covers) >= 3
+
+
+def same_object(vertices, others, box):
+    """Whether a tetrahedron shares its place with one of ``others``: centres within half an edge."""
+    V = np.asarray(vertices, float)
+    for W in others:
+        W = np.asarray(W, float)
+        edge = max(np.linalg.norm(V[1] - V[2]), np.linalg.norm(W[1] - W[2]))
+        if np.linalg.norm(_mi(V.mean(0) - W.mean(0), box)) < 0.5 * edge:
+            return True
+    return False
+
+
 def _unsigned(plane):
     plane = np.asarray(plane, int)
     return tuple(int(x) for x in plane * np.sign(plane[np.flatnonzero(plane)[0]]))
@@ -286,6 +338,14 @@ def _three_planes(kind, faces, planes, points, variants, lines, entries, coords,
 GROUP_LINK = 2.0
 
 
+def _open_faces(usable, used):
+    """Choices of three unused sheets on three {111} families, with the fourth family as the base."""
+    for base in PLANES:
+        three = [[s for s in sheets if not used.intersection(s)] for f, sheets in usable.items() if f != _unsigned(base)]
+        if len(three) == 3:
+            yield from product(*three)
+
+
 def plane_face_structures(entries, taken, coords, const, box):
     """Closed tetrahedra whose faces were read in pieces.
 
@@ -293,10 +353,12 @@ def plane_face_structures(entries, taken, coords, const, box):
     accepted patches on one layer, whose jumps differ by a lattice vector (``_congruent``), and
     the stair-rods between the pieces are too short to resolve, so ``three_face_structures``
     has nothing to join. Here the free patches (not in ``taken``) are grouped by contact
-    (GROUP_LINK); in a group, the patches of one {111} family that lie on one layer are one face,
-    a family on two layers is no face. With each family in turn as the base, the other three
-    faces are read as a three-face structure (``_three_planes``); a record is kept only when its
-    fourth face is measured (state 'closed'), the largest when several are. Kind 'plane_faces';
+    (GROUP_LINK); in a group, the patches of one {111} family that lie on one layer are one face.
+    A neighbouring fault can touch the group, so each layer of a family is tried as that face. With
+    each family in turn as the base, the other three faces are read as a three-face structure
+    (``_three_planes``); a record is kept only when its fourth face is measured (state 'closed'), each
+    open face lies on it by half or more of its bonds and the patches fill its faces (``is_covered``). The
+    one with most bonds is taken, and the patches left are searched again. Kind 'plane_faces';
     ``lines`` are None (no apex line was resolved)."""
     box = np.asarray(box, float)
     nn, d111 = const['nn'], const['d111']
@@ -330,26 +392,36 @@ def plane_face_structures(entries, taken, coords, const, box):
         for fam, idx in faces.items():
             n = np.asarray(fam, float) / np.sqrt(3.0)
             layer = [float(np.median(P[i] @ n) / d111) for i in idx]
-            base_v = patches[idx[0]][2]['_J6']
-            same = all(any((w == np.asarray(patches[i][2]['_J6'], int)).all() for w in _congruent(patches[idx[0]][2]['plane'], base_v))
-                       for i in idx)
-            if max(layer) - min(layer) <= 1.0 and same:
-                usable[fam] = idx
-        best = None
-        for base in PLANES:
-            three = [f for f in usable if f != _unsigned(base)]
-            if len(three) != 3:
-                continue
-            nodes = [[(patches[i][0], patches[i][1]) for i in usable[f]] for f in three]
-            lead = [max(usable[f], key=lambda i: len(P[i])) for f in three]
-            record = _three_planes('plane_faces', nodes, [np.asarray(patches[i][2]['plane'], int) for i in lead],
-                                   [np.vstack([P[i] for i in usable[f]]) for f in three],
-                                   [np.asarray(patches[i][2]['_J6'], int) for i in lead],
-                                   None, entries, coords, const, box)
-            if record is None or record['closure']['state'] != 'closed':
-                continue
-            if best is None or record['fault_bonds'] > best['fault_bonds']:
-                best = record
-        if best is not None:
-            out.append(best)
+            sheets = []
+            for i, at in sorted(zip(idx, layer), key=lambda t: t[1]):
+                if sheets and at - sheets[-1][0][1] <= 1.0:
+                    sheets[-1].append((i, at))
+                else:
+                    sheets.append([(i, at)])
+            for sheet in sheets:
+                members_ = [i for i, _ in sheet]
+                forms = _congruent(patches[members_[0]][2]['plane'], patches[members_[0]][2]['_J6'])
+                if all(any((w == np.asarray(patches[i][2]['_J6'], int)).all() for w in forms) for i in members_):
+                    usable.setdefault(fam, []).append(sorted(members_))
+        used, best = set(), True
+        while best is not None:
+            best = None
+            for faces_ in _open_faces(usable, used):
+                nodes = [[(patches[i][0], patches[i][1]) for i in face] for face in faces_]
+                lead = [max(face, key=lambda i: len(P[i])) for face in faces_]
+                bonds = [np.vstack([P[i] for i in face]) for face in faces_]
+                record = _three_planes('plane_faces', nodes, [np.asarray(patches[i][2]['plane'], int) for i in lead],
+                                       bonds, [np.asarray(patches[i][2]['_J6'], int) for i in lead],
+                                       None, entries, coords, const, box)
+                if record is None or record['closure']['state'] != 'closed':
+                    continue
+                corners = record['closure']['vertices']
+                if any(on_faces(Q, corners, const, box).mean() < 0.5 for Q in bonds) or \
+                        not is_covered(corners, entries, const, box):
+                    continue
+                if best is None or record['fault_bonds'] > best['fault_bonds']:
+                    best, spent = record, {i for face in faces_ for i in face}
+            if best is not None:
+                out.append(best)
+                used |= spent
     return out

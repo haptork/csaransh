@@ -438,6 +438,9 @@ def _extract_loops_base(cascade: Dict) -> List[Dict]:
                 loop['burgersConfidence'] = float(loop_data.get('burgers_confidence', 0.0))
             if 'burgers_method' in loop_data:
                 loop['burgersMethod'] = loop_data.get('burgers_method')
+            if loop_data.get('burgers_likely'):
+                # nearest family of a contour without a single Burgers vector, with its percentage (hcp_family_evidence)
+                loop['burgersLikely'] = convert_numpy(loop_data['burgers_likely'])
             _ann = loop_data.get('burgers_annotation')
             if (not _ann and structure == 'hcp' and not loop_data.get('composite_child')
                     and loop_data.get('burgers_type') in ('undetermined', '||#')
@@ -1417,8 +1420,8 @@ def export_cascade_for_threejs(cascade: Dict, output_path: Optional[str] = None,
            if cascade.get('structure', '').lower() == 'hcp' and 'hcp_partial_analysis' in cascade else {}),
         **({'hcpPartialRims': rims} if (rims := hcp_partial_rims_for_export(cascade)) else {}),
         **({'hcpPartialNetwork': nets} if (nets := hcp_partial_networks_for_export(cascade)) else {}),
-        **({'hcpPopulationAudit': cascade['hcp_population_audit']}
-           if cascade.get('structure', '').lower() == 'hcp' and 'hcp_population_audit' in cascade else {}),
+        **({'hcpPopulationAudit': cascade['population_audit']}
+           if cascade.get('structure', '').lower() == 'hcp' and 'population_audit' in cascade else {}),
         'aggregateEnvelopes': cascade.get('aggregate_envelopes'),
         'lines': extract_lines(cascade),
         'clusters': clusters_list,

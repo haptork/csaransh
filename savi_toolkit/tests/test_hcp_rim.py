@@ -144,6 +144,7 @@ class FullParentRim(unittest.TestCase):
         basal = dict(burgers_type='1/3<11-20>', n_sia=40, sheet=dict(index=1), points=self.rim)
         cases = [([steep, flat, basal], True),                                   # <a> rows beside are not asked of the cut
                  ([steep, flat, piece('undetermined', 60, 2, parent=None, decisive=False)], False),   # too much unnamed
+                 ([steep, flat, piece('||#', 60, 2, decisive=False, composite=True)], True),         # named, though not decisively
                  ([steep, piece('||#', 90, 1, parent='<c>', composite=True)], False),                 # two parents
                  ([steep, piece('||#', 90, 0, composite=True)], False)]                               # one sheet only
         for loops, expect in cases:

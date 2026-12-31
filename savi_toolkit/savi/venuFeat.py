@@ -50,26 +50,6 @@ def _pbc_unwrap_point(ref, point, box):
 
 # In[1098]:
 
-def getLinesData(data):
-    finalCluster = []
-    attrs = []
-    tags = []
-    for i, cascade in enumerate(data):
-        sorted_clusters = sorted(cascade['clusters'].keys())
-        #print(i, cascade['id'])
-        triads, pairs = makeLatticeGroups(cascade)
-        for cid in sorted_clusters:
-            if cascade['cluster_sizes'][cid] < 0: continue
-            lines, pointLineMap, freeIs = getTriadLines(cascade, cid, triads)
-            linesT, pointLineMapT = getThreshLines(cascade, cid, len(lines), pairs)
-            extraVs = getExtraFreeVs(cascade, cid, pointLineMap, pointLineMapT)
-            freeVs, extraVsMap = addCollinearToTriads(cascade, cid, lines, pointLineMap, linesT, pointLineMapT, extraVs)
-            attrs.append(cookAttrs(cascade, cid, lines + linesT, freeIs, extraVs))
-            allVs = list(freeVs) + list(extraVs)
-            finalCluster.append({'lines':lines, 'linesT':linesT, 'pointsI':freeIs, 'pointsV':allVs})
-            tags.append((i, cid))
-    return finalCluster, tags, attrs
-
 def getLinesDataOnly(data):
     finalCluster = []
     tags = []
@@ -224,62 +204,60 @@ def _assign_surviving_vacancies_to_threshold_lines(cascade, cid, linesT, extraVs
     # Cache eligible records once; retain the original scalar distance calculation,
     # candidate order, line fitting and tie-breaks exactly.
     eligible = {}
+    _xyz = np.asarray(coords, dtype=float)
+    _recs = [(rec, np.fromiter(set(rec['vac_side']) | set(rec['sia_side']), dtype=int))
+             for rec in line_candidates.values()]
+    _recs = [(rec, _xyz[idx]) for rec, idx in _recs if len(idx)]
     for vac_idx in sorted(extraVs):
-        vac_coord = np.array(coords[vac_idx], dtype=float)
-        candidates = []
-        for rec in line_candidates.values():
-            anchors = set(rec['vac_side']) | set(rec['sia_side'])
-            if not anchors:
-                continue
-            nearest_p2p = min(
-                np.linalg.norm(vac_coord - np.array(coords[anchor], dtype=float))
-                for anchor in anchors
-            )
-            if nearest_p2p > assign_radius:
-                continue
-            candidates.append(rec)
-        eligible[vac_idx] = candidates
+        eligible[vac_idx] = []
+    for rec, anchors in _recs:                       # record order is kept per vacancy
+        for vac_idx in eligible:
+            d = anchors - _xyz[vac_idx]
+            if math.sqrt((d * d).sum(1).min()) <= assign_radius:
+                eligible[vac_idx].append(rec)
 
     # Greedy closest-first assignment with progressive line updates.
     pending = set(extraVs)
-    while pending:
-        best = None
-        for vac_idx in sorted(pending):
-            vac_point = Point(cascade['coords'][cascade['clusters'][cid][vac_idx]][:3])
-            for rec in eligible[vac_idx]:
-                ln = rec['line']
-                line_dist = rec['current_eq'].distance_to(vac_point)
-                if line_dist > max_line_dist:
-                    continue
-                if rec['first_line_dist'] is not None:
-                    dynamic_cap = min(max_line_dist, rec['first_line_dist'] * followup_dist_multiplier)
-                    if line_dist > dynamic_cap:
-                        continue
 
-                provisional_points = set(rec['vac_side']) | set(rec['assigned']) | {vac_idx}
-                provisional_eq = _fit_eq_from_local_indices(provisional_points, rec['current_eq'])
-                angle_deg = _angle_between_deg(rec['current_dir'], provisional_eq.t)
-                if angle_deg > max_angle_deg:
-                    continue
+    def _score(vac_idx, rec):
+        line_dist = rec['current_eq'].distance_to(
+            Point(cascade['coords'][cascade['clusters'][cid][vac_idx]][:3]))
+        if line_dist > max_line_dist:
+            return None
+        if rec['first_line_dist'] is not None and line_dist > min(
+                max_line_dist, rec['first_line_dist'] * followup_dist_multiplier):
+            return None
+        points = set(rec['vac_side']) | set(rec['assigned']) | {vac_idx}
+        eq = _fit_eq_from_local_indices(points, rec['current_eq'])
+        if _angle_between_deg(rec['current_dir'], eq.t) > max_angle_deg:
+            return None
+        return (float(line_dist), int(rec['line']['id']), int(vac_idx)), eq
 
-                candidate = (
-                    float(line_dist),
-                    int(ln['id']),
-                    int(vac_idx),
-                    rec,
-                    provisional_eq,
-                )
-                if best is None or candidate[:3] < best[:3]:
-                    best = candidate
-        if best is None:
-            break
-        _, _, vac_idx, rec, provisional_eq = best
+    by_line = {}
+    for vac_idx, recs in eligible.items():
+        for rec in recs:
+            by_line.setdefault(id(rec), (rec, []))[1].append(vac_idx)
+    scores = {}
+    for rid, (rec, vacs) in by_line.items():
+        for v in vacs:
+            found = _score(v, rec)
+            if found is not None:
+                scores[(rid, v)] = (found[0], rec, found[1])
+    while pending and scores:
+        (rid, _), (key, rec, eq) = min(scores.items(), key=lambda kv: kv[1][0])
+        vac_idx = key[2]
         rec['assigned'].append(vac_idx)
         if rec['first_line_dist'] is None:
-            rec['first_line_dist'] = best[0]
-        rec['current_eq'] = provisional_eq
-        rec['current_dir'] = _unit(provisional_eq.t)
+            rec['first_line_dist'] = key[0]
+        rec['current_eq'] = eq
+        rec['current_dir'] = _unit(eq.t)
         pending.remove(vac_idx)
+        scores = {k: v for k, v in scores.items() if k[0] != rid and k[1] != vac_idx}
+        for v in by_line[rid][1]:
+            if v in pending:
+                found = _score(v, rec)
+                if found is not None:
+                    scores[(rid, v)] = (found[0], rec, found[1])
 
     for ln in active_lines:
         rec = line_candidates[ln['id']]
@@ -877,67 +855,6 @@ def getSymmetricPlaneAngle(line):
         res.append(x.angle_to(line))
     return res
 
-def getSymmetricPlaneAngleOld(line):
-    res = [0.0, 0.0, 0.0]
-    for i, x in enumerate(line.t):
-        j = i + 1 if i < 2 else 0
-        angle = 0.0
-        if abs(line.t[j]) > 0.0: angle = abs(angular_unit*math.atan(line.t[i] / line.t[j]))
-        if angle > 45: angle = 90 - angle
-        res[i] = angle
-    return res
-
-def _forceAlign_legacy(line):
-    """Legacy forceAlign for reference - use lines_misc.forceAlign instead."""
-    angleTol = 18
-    milErrTol = 0.20
-    milErrTotTol = 0.35
-    subP = (line.r - line.r2)
-    divP = max(abs(subP))
-    if divP == 0.0:
-      return {"type": (0,0,0), 'type1': (0,0,0), 'dir': (0.0, 0.0), 'eq':line, 'angles': (0.0,0.0), 'err': (False, 0.0, 0.0, 0.0)}
-    milBasic = subP/divP
-    milBasicAbs = abs(milBasic)
-    # method 1
-    milErrSum = 0.0
-    milErrMax = 0.0    
-    milErrList = []
-    milMult = 1
-    perfect = False
-    for milMult in range(1, 3):
-        curMilAbs = milBasicAbs * milMult      
-        milErrList = abs(curMilAbs - np.rint(curMilAbs))
-        milErrSum = sum(milErrList)
-        milErrMax = max(milErrList)
-        #print(milMult, milErrList)        
-        if milErrMax < (milErrTol / milMult) and milErrSum < (milErrTotTol / milMult):
-            perfect = True
-            break
-    #print(milErrList)
-    if not perfect:
-        milErrOne = sum(abs(milBasicAbs - np.rint(milBasicAbs)))
-        if milErrOne < milErrSum * 2:
-            milErr = milErrOne
-            milMult = 1
-    #print(milErr, milErrList)
-    milFamOne = canonicalize_miller_type1(milBasic, apply_gcd=True, apply_rint=True)
-    milDir = np.rint(milBasic * milMult)
-    milFam = canonicalize_miller_type1(milDir, apply_gcd=True)
-    milFamSigned = canonicalize_miller(milDir, apply_gcd=True)
-    p1 = Point(line.r)
-    pMil = Point(p1.r - milDir)
-    if abs2(p1.r - pMil.r) > 0.0001: 
-      lineN = Line(p1, pMil)
-      angles = [0.0, 0.0, 0.0]
-      angErr = line.angle_to(lineN)
-    else:
-      #print("Error in force align")
-      lineN = line
-      angles = 0.0
-      angErr = 0.0
-    rawDir = tuple(map(lambda x: round(x,2), sorted(abs(milBasic))[:-1]))
-    return {"type": milFam, 'type1': milFamOne, 'typeSigned': milFamSigned, 'dir': rawDir, 'eq':lineN, 'angles': angles, 'err': (perfect, milErrSum, milErrMax, angErr)}
-
 # In[1104]:
 
 # In[1106]:
@@ -1368,16 +1285,6 @@ def getThreshLines(cascade, cid, startingIndex, pairs):
 
 # In[1105]:
 
-
-# not using currently
-def getSymmetricCosineAngle(line):
-    res = [0.0, 0.0, 0.0]    
-    for i, x in enumerate(line.t):
-        angle = abs(angular_unit*math.acos(x))
-        if angle > 90: angle = 90 - angle
-        if angle > 45: angle = abs(90 - angle)
-        res[i] = angle
-    return res
 
 """
 triads represent dumbbells while pairs represent annihilated lattice-site and

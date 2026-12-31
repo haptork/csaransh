@@ -256,9 +256,10 @@ def pair_field_population(cascade, cid, lines_data, loops, table):
     energy minimum: 11 contours, 774 A, 209 of 400 lines along the translation; on the atoms 400 rows along
     one <11-23>, one extra atom each, on two basal terraces and a steep riser). The displaced atom-site
     pairs still give the translation of every piece (composite_caps.pair_resultant). When every counted piece
-    with a decisive pair field names the same c or c+a parent, those pieces lie on two sheets or more and
-    hold PURE_SHARE of the counted interstitials, the population is budgeted as one cut of that parent, as
-    competing_sheets does for sheets that all report the full rim. The decision stays with choose_rim.
+    with a decisive pair field names the same c or c+a parent, and the pieces whose field names it, decisive or
+    not, lie on two sheets or more and hold PURE_SHARE of the counted interstitials, the population is budgeted
+    as one cut of that parent, as competing_sheets does for sheets that all report the full rim. The decision
+    stays with choose_rim.
     """
     counted = _counted(cascade, cid, lines_data, loops)
     named = [(lp, (lp.get('burgers_reading') or {}).get('e1_parent')) for lp in counted
@@ -274,7 +275,6 @@ def pair_field_population(cascade, cid, lines_data, loops, table):
         # in the default (5 nm c+a at 100 to 300 K: unanimous c+a, bond classes not agreeing, v25 keeps c+a).
         label = field_parent(counted, named)['parent']
         if label is not None and label in table.parents:
-            pieces = [lp for lp in counted if (lp.get('burgers_reading') or {}).get('e1_parent') == label]
             basis = 'pair_field_majority'
     if basis == 'pair_field':
         labels = {label for _, label in named}
@@ -283,7 +283,8 @@ def pair_field_population(cascade, cid, lines_data, loops, table):
         label, = labels
         if label not in table.parents:
             return None
-        pieces = [lp for lp, _ in named]
+    # The pieces of the cut: every piece whose pair field names the parent, decisive or not.
+    pieces = [lp for lp in counted if (lp.get('burgers_reading') or {}).get('e1_parent') == label]
     if len({(lp.get('sheet') or {}).get('index', -1) for lp in pieces} - {-1}) < 2:
         return None
     if _interstitials(pieces) < PURE_SHARE * _interstitials(_asked(counted)):

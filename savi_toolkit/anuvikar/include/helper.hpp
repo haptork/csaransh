@@ -161,13 +161,18 @@ using StaticCoords = std::array<double, 3>;
 using Coords = StaticCoords;
 //using Coords = std::vector<float>;
 
-// Orthogonal HCP anchors have basis offsets in exact sixths. Use an integer
-// periodic key so independently rounded images cannot split one lattice site.
-static inline double hcpPeriodicAnchor(double anchor, double origin4dp, int cells) {
-  const auto period = 6LL * cells;
-  auto key = std::llround((anchor - origin4dp) * 6.0) % period;
+// Every basis offset is a whole number of `parts` of the cell: halves for bcc
+// and fcc, sixths for orthogonal hcp. Use that integer as the periodic key so
+// independently rounded images cannot split one lattice site.
+static inline double periodicAnchor(double anchor, double origin4dp, int cells, int parts) {
+  const auto period = static_cast<long long>(parts) * cells;
+  auto key = std::llround((anchor - origin4dp) * parts) % period;
   if (key < 0) key += period;
-  return std::round((origin4dp + key / 6.0) * 10000.0) / 10000.0;
+  return std::round((origin4dp + key / double(parts)) * 10000.0) / 10000.0;
+}
+
+static inline double hcpPeriodicAnchor(double anchor, double origin4dp, int cells) {
+  return periodicAnchor(anchor, origin4dp, cells, 6);
 }
 
 static inline double calcDistSqr(Coords a, Coords b) {

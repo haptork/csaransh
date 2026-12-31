@@ -143,7 +143,7 @@ def main():
                            help="Process only first N cascades from file")
     p_analyze.add_argument("--method", default="fast2",
                            choices=["standard", "fast", "fast2", "gpu", "cuda"])
-    p_analyze.add_argument("--classification-backend", default="standard",
+    p_analyze.add_argument("--classification-backend", default="fast2",
                            choices=["standard", "fast", "fast2", "gpu", "cuda"],
                            help="Backend for classification neighborhood construction")
     p_analyze.add_argument("--alpha", type=float, default=0.03, dest="alpha_value")
@@ -163,7 +163,7 @@ def main():
     p_xyz.add_argument("--no-visualize", dest="visualize", action="store_false")
     p_xyz.add_argument("--method", default="fast2",
                        choices=["standard", "fast", "fast2", "gpu", "cuda"])
-    p_xyz.add_argument("--classification-backend", default="standard",
+    p_xyz.add_argument("--classification-backend", default="fast2",
                        choices=["standard", "fast", "fast2", "gpu", "cuda"],
                        help="Backend for classification neighborhood construction")
     p_xyz.add_argument("--alpha", type=float, default=0.03, dest="alpha_value")

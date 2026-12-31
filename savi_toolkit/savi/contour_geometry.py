@@ -14,6 +14,105 @@ LOOP_ALPHA = 0.03
 LOOP_INFLATION = -0.8
 
 
+# Row-closed contour, both lengths in units of the row width (square root of the plane area one row owns).
+# Chosen on ideal row lattices alone (discs, ellipses, squares, notched squares of 12 to 200 rows): smallest
+# perimeter error on the convex shapes that still follows a notch three rows wide to within 10 %.
+ROW_SMOOTHING = 0.6
+ROW_VERTEX_STEP = 1.3
+
+
+def distinct_rows(points, row_area):
+    """Mean position of each occupied row; pieces of one row closer than half a row width count once."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    points = np.asarray(points, dtype=float)
+    pairs = cKDTree(points).query_pairs(0.5 * np.sqrt(row_area), output_type='ndarray')
+    n = len(points)
+    count, label = connected_components(
+        coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
+    return np.stack([np.bincount(label, points[:, k]) for k in (0, 1)], axis=1) / np.bincount(label)[:, None]
+
+
+def row_closed_contour(points, row_area):
+    """Outline whose area is the number of rows times the plane area of one row.
+
+    ``points`` (n, 2) are the rows of one loop where they cross its plane. Every row gains or loses one
+    atom, so n rows stand for the area n * row_area = n * Omega / |b.n|. The rows are smoothed by a
+    Gaussian narrower than a row width and the level is set by that area. No length in Angstrom enters, and a
+    concave rim stays concave. Returns (closed vertices, area, info) or None for fewer than three rows.
+    """
+    import contourpy
+    points = np.asarray(points, dtype=float)
+    if len(points) < 3 or not np.isfinite(points).all() or not row_area > 0:
+        return None
+    unit = float(np.sqrt(row_area))
+    origin = points.mean(axis=0)
+    rows = distinct_rows((points - origin) / unit, 1.0)
+    if len(rows) < 3:
+        return None
+
+    def ring_area(ring):
+        return 0.5 * float(np.sum(ring[:-1, 0] * ring[1:, 1] - ring[1:, 0] * ring[:-1, 1]))
+
+    # Rows of one component can stand further apart than nearest neighbours (HCP): widen the smoothing
+    # until one ring holds them.
+    for width in ROW_SMOOTHING * np.array([1.0, 1.25, 1.5, 2.0, 2.5]):
+        step = width / 2.5
+        x, y = (np.arange(rows[:, k].min() - 5 * width, rows[:, k].max() + 5 * width + step, step) for k in (0, 1))
+        gx = np.exp(-(x[:, None] - rows[:, 0]) ** 2 / (2 * width ** 2))
+        gy = np.exp(-(y[:, None] - rows[:, 1]) ** 2 / (2 * width ** 2))
+        field = gy @ gx.T / (2 * np.pi * width ** 2)
+        contours = contourpy.contour_generator(x, y, field)
+        low, high = 0.0, float(field.max())
+        for _ in range(24):
+            level = 0.5 * (low + high)
+            if abs(sum(ring_area(r) for r in contours.lines(level))) > len(rows):
+                low = level
+            else:
+                high = level
+        rings = sorted(contours.lines(low), key=lambda r: -abs(ring_area(r)))
+        if not rings:  # the rows stand closer than one row area each: no outline can hold that area
+            return None
+        outer = Polygon(rings[0])
+        separate = [r for r in rings[1:] if not outer.contains(Point(r[0]))]
+        if not separate:
+            break
+    ring = rings[0]
+    along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ring, axis=0), axis=1))]
+    count = max(6, int(round(along[-1] / ROW_VERTEX_STEP)))
+    at = np.arange(count) * along[-1] / count
+    vertices = np.stack([np.interp(at, along, ring[:, k]) for k in (0, 1)], axis=1)
+    vertices = np.r_[vertices, vertices[:1]]
+    centre = vertices[:-1].mean(axis=0)
+    vertices = centre + (vertices - centre) * np.sqrt(abs(ring_area(ring)) / abs(ring_area(vertices)))
+    if not Polygon(vertices).is_valid:
+        vertices = ring
+    info = dict(rows=len(rows), sources=len(points), row_area=float(row_area), smoothing=float(width),
+                pieces=1 + len(separate), holes=len(rings) - 1 - len(separate))
+    return origin + unit * vertices, abs(ring_area(vertices)) * row_area, info
+
+
+def one_image(points, box):
+    """A path in one periodic image: each vertex next to the one before it."""
+    P = np.asarray(points, float)
+    box = np.zeros(3) if box is None else np.asarray(box, float).ravel()[:3]
+    if P.ndim != 2 or len(P) < 2 or not np.any(box > 0):
+        return P
+    step = np.diff(P, axis=0)
+    step -= np.where(box > 0, box, 0) * np.rint(step / np.where(box > 0, box, np.inf))
+    return np.vstack([P[:1], P[0] + np.cumsum(step, axis=0)])
+
+
+def enclosed_area(points, normal=(0.0, 0.0, 1.0)):
+    """Area enclosed by a closed planar curve in three dimensions."""
+    points = np.asarray(points, dtype=float)
+    points = points - points.mean(axis=0)
+    normal = np.asarray(normal, dtype=float)
+    total = np.cross(points, np.roll(points, -1, axis=0)).sum(axis=0)
+    return 0.5 * abs(float(total @ normal)) / float(np.linalg.norm(normal))
+
+
 def stable_alpha_shape(points, alpha):
     """Union accepted Delaunay triangles instead of polygonizing unnoded edges.
 

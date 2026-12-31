@@ -9,8 +9,8 @@ namespace {
 // Fixed-stride sampling aliases ordered multi-site crystal bases (notably
 // HCP: stride 8 sees only one of four sites). A deterministic reservoir
 // covers the whole input without dependence on a commensurate stride.
-std::vector<avi::Coords> originSample(const std::vector<avi::Coords>& atoms) {
-  const size_t count = std::min<size_t>(5000, atoms.size());
+std::vector<avi::Coords> originSample(const std::vector<avi::Coords>& atoms, size_t most) {
+  const size_t count = std::min<size_t>(most, atoms.size());
   std::vector<avi::Coords> sample(atoms.begin(), atoms.begin() + count);
   std::mt19937 rng(1729);
   for (size_t i = count; i < atoms.size(); ++i) {
@@ -23,166 +23,88 @@ std::vector<avi::Coords> originSample(const std::vector<avi::Coords>& atoms) {
 }
 
 
-// ─────────────────────────────────────────────────────────────────────────────
-// correctOrigin — BCC mean-shift refinement (period = latConst/2 per axis).
-// Kept for backward compatibility; new code should use correctOriginGeneral.
-// ─────────────────────────────────────────────────────────────────────────────
-avi::Coords
-avi::correctOrigin(const std::vector<avi::Coords> &atoms,
-                        avi::Coords origin, double latConst) {
-  std::vector<double> allOffsets;
-  allOffsets.resize(atoms.size());
-  const int topOffsetsToIgnore = atoms.size() > 2000 ? 1000 : atoms.size() / 10;
-  avi::Coords res{{0.0, 0.0, 0.0}};
-  for (int i = 0; i < 3; i++) {
-    auto offsets = 0.0;
-    for (size_t j = 0; j < atoms.size(); j++) {
-      const auto &atom = atoms[j];
-      auto offset = std::fmod(atom[i] - (origin[i] * latConst), latConst / 2.0);
-      if (offset > latConst / 4.0) offset -= latConst / 2.0;
-      allOffsets[j] = offset;
-    }
-    auto toConsider = allOffsets.size() - topOffsetsToIgnore;
-    std::nth_element(
-        begin(allOffsets), begin(allOffsets) + toConsider, end(allOffsets),
-        [](double a, double b) { return std::fabs(a) < std::fabs(b); });
-    for (size_t j = 0; j < toConsider; j++) {
-      offsets += allOffsets[j];
-    }
-    res[i] = origin[i] + ((offsets / toConsider) / latConst);
-  }
-  return res;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// correctOriginGeneral — AddOffset-based mean-shift refinement.
-// Works for any structure because it uses AddOffset's actual unit-cell geometry
-// instead of the BCC-specific modular shortcut.
+// ─────────────────────────────────────────────────
+// correctOrigin — add the mean offset of the atoms from their nearest sites.
 //
-// For each iteration and each axis i:
-//   signed_residual = atom[i] - anchorFrac[i] * axisPeriod[i]
-// where anchorFrac is the fractional lattice anchor returned by AddOffset.
-// After wrapping residuals to [-period/2, period/2], the trimmed mean gives
-// the correction to apply to origin[i].  3-5 iterations converge for any
-// structure.
-// ─────────────────────────────────────────────────────────────────────────────
+// The tenth of the atoms farthest from their sites is left out: they belong to
+// defects or to the tail of the thermal motion.
+// ─────────────────────────────────────────────────
 avi::Coords
-avi::correctOriginGeneral(const std::vector<avi::Coords> &atoms,
-                          avi::Coords origin, double latConst,
-                          const std::string &structure,
-                          double latConstC) {
-  // Axis periods: BCC/FCC use latConst; HCP uses (a, a*sqrt(3), c).
-  auto axisPeriods = [&]() -> std::array<double, 3> {
-    if (structure[0] == 'h' && latConstC > 0.0)
-      return {latConst, latConst * std::sqrt(3.0), latConstC};
-    return {latConst, latConst, latConst};
-  }();
-
-  const auto sample = originSample(atoms);
+avi::correctOrigin(const std::vector<avi::Coords> &atoms, avi::Coords origin,
+                   double latConst, const std::string &structure, double latConstC) {
+  const auto sample = originSample(atoms, 200000);
   if (sample.empty()) return origin;
-
-  const int topToIgnore = sample.size() > 2000 ? 1000 : (int)sample.size() / 10;
-
-  std::vector<double> residuals(sample.size());
-
-  for (int iter = 0; iter < 4; ++iter) {
-    auto obj = avi::AddOffset{latConst, structure,
-                              avi::StaticCoords{{origin[0], origin[1], origin[2]}},
-                              latConstC};
+  const bool isHcp = structure[0] == 'h';
+  const double periods[3] = {latConst, isHcp ? latConst * std::sqrt(3.0) : latConst,
+                             isHcp ? (latConstC > 0.0 ? latConstC : 1.633 * latConst) : latConst};
+  const size_t kept = sample.size() - sample.size() / 10;
+  std::vector<std::pair<double, avi::Coords>> offsets(sample.size());
+  for (int iter = 0; iter < 2; ++iter) {
+    auto obj = avi::AddOffset{latConst, structure, origin, latConstC};
+    for (size_t j = 0; j < sample.size(); j++) {
+      const auto site = obj(sample[j]);
+      offsets[j].first = std::get<1>(site);
+      for (int i = 0; i < 3; i++)
+        offsets[j].second[i] = std::remainder(
+            sample[j][i] - std::get<0>(site)[i] * periods[i], periods[i]);
+    }
+    std::nth_element(offsets.begin(), offsets.begin() + (kept - 1), offsets.end(),
+                     [](const auto &a, const auto &b) { return a.first < b.first; });
     for (int i = 0; i < 3; i++) {
-      const double period = axisPeriods[i];
-      for (size_t j = 0; j < sample.size(); j++) {
-        auto result = obj(sample[j]);
-        // anchorFrac[i] is the fractional lattice coordinate.
-        double anchorCart = std::get<0>(result)[i] * period;
-        double r = sample[j][i] - anchorCart;
-        // Wrap to [-period/2, period/2].
-        r = std::fmod(r, period);
-        if (r >  period * 0.5) r -= period;
-        if (r < -period * 0.5) r += period;
-        residuals[j] = r;
-      }
-      const size_t toConsider = sample.size() - topToIgnore;
-      std::nth_element(residuals.begin(),
-                       residuals.begin() + toConsider,
-                       residuals.end(),
-                       [](double a, double b){ return std::fabs(a) < std::fabs(b); });
-      double mean = 0.0;
-      for (size_t j = 0; j < toConsider; j++) mean += residuals[j];
-      mean /= (double)toConsider;
-      origin[i] += mean / period;
+      double sum = 0.0;
+      for (size_t j = 0; j < kept; j++) sum += offsets[j].second[i];
+      origin[i] += sum / double(kept) / periods[i];
     }
   }
   return origin;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// estimateOriginGrid — coarse-grid + fine-grid + refinement.
+// ─────────────────────────────────────────────────
+// latticePhaseOrigin — the origin from the phase of the atomic planes.
 //
-// Searches the fractional-origin space [0,1)^3 using a two-level grid,
-// scores each candidate by mean displacement to nearest lattice site, then
-// refines the best candidate with correctOriginGeneral.
-//
-// Complexity: (K^3 + K2^3) * N_sample * n_sites ≈ 180 M float ops, <1 s.
-// ─────────────────────────────────────────────────────────────────────────────
+// Every bcc, fcc and orthogonal hcp crystal has planes half a period apart
+// along each axis, so the mean of exp(4 pi i x / period) over the atoms gives
+// the origin within half a cell. No single atom decides it. The remaining
+// half-cell choice is the one that leaves the atoms closest to lattice sites.
+// ─────────────────────────────────────────────────
 avi::Coords
-avi::estimateOriginGrid(const std::vector<avi::Coords> &atoms,
-                        double latConst, const std::string &structure,
-                        double latConstC) {
-  const auto sample = originSample(atoms);
-  if (sample.empty()) return {{0.0, 0.0, 0.0}};
-
-  // Score a candidate fractional origin: mean displacement over sample.
-  auto score = [&](avi::StaticCoords cand) -> double {
+avi::latticePhaseOrigin(const std::vector<avi::Coords> &atoms, double latConst,
+                        const std::string &structure, double latConstC) {
+  const auto sample = originSample(atoms, 5000);
+  avi::StaticCoords base{{0.0, 0.0, 0.0}};
+  if (sample.empty()) return base;
+  const bool isHcp = structure[0] == 'h';
+  const double periods[3] = {latConst, isHcp ? latConst * std::sqrt(3.0) : latConst,
+                             isHcp ? (latConstC > 0.0 ? latConstC : 1.633 * latConst) : latConst};
+  const double pi = std::acos(-1.0);
+  for (int i = 0; i < 3; i++) {
+    double re = 0.0, im = 0.0;
+    for (const auto &a : sample) {
+      const double angle = 4.0 * pi * a[i] / periods[i];
+      re += std::cos(angle);
+      im += std::sin(angle);
+    }
+    // The hcp basis has y = 0, 1/6, 1/2, 2/3 of the period: its own phase is 60 degrees.
+    const double phase = std::atan2(im, re) - ((isHcp && i == 1) ? pi / 3.0 : 0.0);
+    base[i] = phase / (4.0 * pi);
+    base[i] -= 0.5 * std::floor(2.0 * base[i]);
+  }
+  auto best = base;
+  double bestScore = -1.0;
+  for (int half = 0; half < 8; half++) {
+    const avi::StaticCoords cand{{base[0] + 0.5 * (half & 1), base[1] + 0.5 * ((half >> 1) & 1),
+                                  base[2] + 0.5 * (half >> 2)}};
     auto obj = avi::AddOffset{latConst, structure, cand, latConstC};
-    double total = 0.0;
-    for (const auto &a : sample)
-      total += std::get<1>(obj(a));
-    return total / (double)sample.size();
-  };
-
-  // ── Coarse grid: K=20 per dim → 8000 candidates ──────────────────────────
-  constexpr int K = 20;
-  avi::StaticCoords bestCoarse{{0.0, 0.0, 0.0}};
-  double bestScore = 1e18;
-  for (int ix = 0; ix < K; ix++) {
-    for (int iy = 0; iy < K; iy++) {
-      for (int iz = 0; iz < K; iz++) {
-        avi::StaticCoords cand{{(double)ix / K,
-                                 (double)iy / K,
-                                 (double)iz / K}};
-        double s = score(cand);
-        if (s < bestScore) { bestScore = s; bestCoarse = cand; }
-      }
+    double score = 0.0;
+    for (const auto &a : sample) score += std::get<1>(obj(a));
+    score /= double(sample.size());
+    // Candidates a lattice vector apart score the same; keep the first of them.
+    if (bestScore < 0.0 || score < bestScore - 1e-3 * latConst) {
+      bestScore = score;
+      best = cand;
     }
   }
-
-  // ── Fine grid: K2=10 per dim in ±1/K window → 1000 candidates ────────────
-  constexpr int K2 = 10;
-  const double half = 1.0 / K;          // half-window = coarse step
-  const double step2 = 2.0 * half / K2; // fine step
-  avi::StaticCoords bestFine = bestCoarse;
-  bestScore = 1e18;
-  for (int ix = 0; ix < K2; ix++) {
-    double cx = bestCoarse[0] - half + ix * step2;
-    cx = cx - std::floor(cx); // wrap to [0,1)
-    for (int iy = 0; iy < K2; iy++) {
-      double cy = bestCoarse[1] - half + iy * step2;
-      cy = cy - std::floor(cy);
-      for (int iz = 0; iz < K2; iz++) {
-        double cz = bestCoarse[2] - half + iz * step2;
-        cz = cz - std::floor(cz);
-        avi::StaticCoords cand{{cx, cy, cz}};
-        double s = score(cand);
-        if (s < bestScore) { bestScore = s; bestFine = cand; }
-      }
-    }
-  }
-
-  // ── Refinement ────────────────────────────────────────────────────────────
-  avi::Coords refined{{bestFine[0], bestFine[1], bestFine[2]}};
-  refined = correctOriginGeneral(atoms, refined, latConst, structure, latConstC);
-  return refined;
+  return best;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,42 +186,14 @@ avi::estimateLatParamsFromCoords(const std::vector<avi::Coords> &atoms,
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// estimateOrigin — dispatch to grid estimator for HCP, legacy heuristic for BCC/FCC.
-// ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────
+// estimateOrigin — phase of the planes, then the trimmed mean offset.
+// ─────────────────────────────────────────────────
 avi::Coords
 avi::estimateOrigin(const std::vector<avi::Coords> &atoms,
                          const double &latConst,
                          const std::string &structure,
                          double latConstC) {
-  if (structure[0] == 'h') {
-    return estimateOriginGrid(atoms, latConst, structure, latConstC);
-  }
-
-  // BCC/FCC legacy path: find atom with smallest coordinate sum, then refine.
-  auto res = std::min_element(
-      begin(atoms), end(atoms),
-      [latConst](const avi::Coords &a, const avi::Coords &b) {
-        // Fixed: was a[3] (out-of-bounds), now a[2].
-        auto val1 = a[0] + a[1] + fmod(a[2], latConst) +
-                    4 * std::max(std::max(a[0], a[1]), a[2]);
-        auto val2 = b[0] + b[1] + fmod(b[2], latConst) +
-                    4 * std::max(std::max(b[0], b[1]), b[2]);
-        return val1 < val2;
-      });
-  auto originEstimated = *res;
-  originEstimated[2] = fmod(originEstimated[2], latConst);
-  for (auto i = 0; i < 3; i++) {
-    if (originEstimated[i] > 0.9 * latConst)
-      originEstimated[i] = latConst - originEstimated[i];
-  }
-
-  avi::StaticCoords originNormed{
-      {originEstimated[0], originEstimated[1], originEstimated[2]}};
-  for (size_t i = 0; i < originEstimated.size(); i++)
-    originNormed[i] /= latConst;
-
-  // Use the actual structure (fixed: was hardcoded "bcc") for AddOffset.
-  auto obj2 = avi::AddOffset{latConst, structure, originNormed};
-  return correctOrigin(atoms, std::get<0>(obj2(originEstimated)), latConst);
+  const auto origin = latticePhaseOrigin(atoms, latConst, structure, latConstC);
+  return correctOrigin(atoms, origin, latConst, structure, latConstC);
 }

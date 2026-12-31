@@ -27,6 +27,8 @@ import logging
 
 import numpy as np
 
+from .contour_geometry import one_image
+
 logger = logging.getLogger(__name__)
 
 N111 = np.array([[1, 1, 1], [1, 1, -1], [1, -1, 1], [-1, 1, 1]], int)
@@ -107,7 +109,7 @@ def _planar_contour(points, normal, alpha_value, inflation_factor):
     """Patch rim the way SAVI contours loops: points projected on the plane,
     stable alpha shape (convex hull fallback), vertices projected back onto
     the plane, closed, then offset by ``inflation_factor``."""
-    from .contour_geometry import stable_alpha_shape, contour_consistency
+    from .contour_geometry import stable_alpha_shape, contour_consistency, enclosed_area
     from .utils import project_onto_plane, inflate_loop_curve
     from shapely.geometry import Polygon, MultiPolygon
     from scipy.spatial import ConvexHull, KDTree
@@ -115,7 +117,7 @@ def _planar_contour(points, normal, alpha_value, inflation_factor):
     centre = points.mean(0)
     p2 = project_onto_plane(points, n, centre)
     checks = {'method': 'convex_hull', 'events': []}
-    verts, area = None, 0.0
+    verts = None
     if alpha_value is not None and alpha_value > 0 and len(points) >= 4:
         try:
             shp = stable_alpha_shape(p2, alpha_value)
@@ -129,14 +131,14 @@ def _planar_contour(points, normal, alpha_value, inflation_factor):
                     tree = KDTree(p2)
                     idx = list(dict.fromkeys(int(tree.query(q)[1]) for q in bd[:-1]))
                     if len(idx) >= 3:
-                        verts, area = points[idx], float(poly.area)
+                        verts = points[idx]
         except Exception as e:      # same fallback as the loop contour
             checks['events'].append('alpha_exception_convex_fallback:' + repr(e)[:80])
     if verts is None:
         checks['method'] = 'convex_hull'
         try:
             h = ConvexHull(p2)
-            verts, area = points[h.vertices], float(h.volume)
+            verts = points[h.vertices]
         except Exception:
             return None
     pts = verts - np.outer((verts - centre) @ n, n)          # onto the fault plane
@@ -145,7 +147,7 @@ def _planar_contour(points, normal, alpha_value, inflation_factor):
     checks['after_offset'] = contour_consistency(p2, project_onto_plane(pts, n, centre), offset=inflation_factor)
     length = float(np.linalg.norm(np.diff(pts, axis=0, append=pts[:1]), axis=1).sum())
     md = max((np.linalg.norm(a - b) for a, b in itertools.combinations(verts, 2)), default=0.0)
-    return dict(points=pts, hull_area=area, length=length, max_diameter=float(md), contour_diagnostics=checks)
+    return dict(points=pts, hull_area=enclosed_area(pts, n), length=length, max_diameter=float(md), contour_diagnostics=checks)
 
 
 def _patch_record(k, p, nodes, box, a, alpha_value, inflation_factor, min_units=7):
@@ -215,6 +217,7 @@ def _inner_partials(p, rec, M, n, box, a, alpha_value, inflation_factor, min_uni
 def _perfect_loops(cascade):
     """(cid, index, loop, b6) for loops with a perfect 1/2<110> Burgers vector."""
     out = []
+    box = cascade.get('box')
     for cid, lst in (cascade.get('loops') or {}).items():
         if cid == LOOP_KEY:
             continue
@@ -229,13 +232,14 @@ def _perfect_loops(cascade):
                 else np.asarray(lp['points'], float)
             if len(pts) < 2:
                 continue
-            out.append((cid, i, lp, 3 * np.rint(o).astype(int), pts))
+            out.append((cid, i, lp, 3 * np.rint(o).astype(int), one_image(pts, box)))
     return out
 
 
 def _frank_loops(cascade):
     """(cid, index, loop, b6, points) for Frank loops, b = 1/3<111> (b6 = a/6 units)."""
     out = []
+    box = cascade.get('box')
     for cid, lst in (cascade.get('loops') or {}).items():
         if cid == LOOP_KEY:
             continue
@@ -248,7 +252,7 @@ def _frank_loops(cascade):
                 continue
             pts = np.asarray(lp.get('points') if lp.get('points') is not None else [], float)
             if len(pts) >= 2:
-                out.append((cid, i, lp, 2 * o, pts))
+                out.append((cid, i, lp, 2 * o, one_image(pts, box)))
     return out
 
 
@@ -351,11 +355,13 @@ def attach_shockley_faults(cascade, alpha_value=0.03, inflation_factor=-0.8, tou
             for k, p in enumerate(cascade.get('fault_patches') or [])]
     loops = _perfect_loops(cascade)
     franks = _frank_loops(cascade)
+    from .rim_fault import closed_from_patches
+    faces = closed_from_patches(cascade)[1]
     free = []
     for rec in recs:
         checks = [_parent_check(rec, lp, box, touch) for lp in loops]
         near = [c for c in checks if c['touches']]
-        ok = [c for c in near if c['plane_contains_b'] and c['variant_is_partial_of_b']]
+        ok = [c for c in near if c['plane_contains_b'] and c['variant_is_partial_of_b'] and rec['patch_index'] not in faces]
         rec['near_loops'] = [{k: v for k, v in c.items() if not k.startswith('_')} for c in near]
         fr = [] if ok else [f for f in (_frank_check(rec, fl, box, touch) for fl in franks)
                             if f['touches'] and f['inclined'] and f['stair_rod']]

@@ -2,6 +2,12 @@
 
 Savi-Bhransha (SAVI) reconstructs interstitial and vacancy loops from atomic displacements in BCC, FCC and HCP crystals. The toolkit combines the [AnuVikar C++ engine](anuvikar/), [Python analysis](savi/) and the [CSaransh2 viewer](csaransh2/). You can inspect the displaced rows, Burgers vectors, loop rims and partial dislocations together in a single 3D view.
 
+## Benchmarks
+
+The [Savi-Bhransha benchmark release](https://github.com/haptork/csaransh/releases/tag/savi-bhransha-benchmarks-v1) includes 2,509 atomic configurations, the paired SAVI and DXA results, and an offline viewer. See `SAVI/docs/Reproduce.md` in volume 01 for the commands to replay individual states.
+
+For HCP contours without a single assigned Burgers vector, the optional `burgers_likely` record (`burgersLikely` in viewer exports) describes the family supported by the displacements. Its percentage measures the share of half-step readings for a single layer or the relative basal shift towards the selected parent for two layers. It is not a probability.
+
 ## Install from source
 
 Use Python 3.11 or 3.12, CMake, Make, a C++14 compiler and an MPI implementation with development headers. On macOS you can install CMake and Open MPI with Homebrew after installing the Xcode command line tools. On Ubuntu the native packages are `build-essential cmake libopenmpi-dev openmpi-bin`.

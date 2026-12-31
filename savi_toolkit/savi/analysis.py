@@ -53,7 +53,7 @@ def run_ml_stage(
     classification_method="standard",
     classification_low_memory=False,
     cache_line_data=False,
-    classification_backend="standard",
+    classification_backend="fast2",
     strict=True,
     verbose=False,
 ):
@@ -115,7 +115,7 @@ def vivechana_pravaha(
     ml_kwargs=None,
     dislocation_kwargs=None,
     strict_ml=True,
-    classification_backend="standard",
+    classification_backend="fast2",
 ):
     """
     Run selected pipeline stages on one cascade.

@@ -18,6 +18,11 @@ private:
   bool _hcpInit{false};
   int _hcpCurrentSeq{0};
   Coords _hcpOrigin{{0.0, 0.0, 0.0}};
+  // Complete periodic lattice: x half-plane, y cell, row in that cell, z cell.
+  std::array<int, 3> _cells{{0, 0, 0}};
+  std::array<int, 4> _walk{{0, 0, 0, 0}};
+  const Coords &nextPeriodic();
+  Coords periodicSite() const;
 
 public:
   NextExpected(Coords mn, Coords mx, Coords maxCur)
@@ -37,6 +42,7 @@ public:
   auto maxCur() const { return _maxCur; }
   const Coords &cur() const { return _cur; }
   bool allMax() const {
+    if (_cells[0] > 0) return _walk[0] >= 2 * _cells[0];
     constexpr auto epsilon = 1e-4; // std::numeric_limits<double>::epsilon();
     for (size_t i = 0; i < _cur.size(); i++) {
       if ((_cur[i] + epsilon) < _maxFinal[i])
@@ -47,6 +53,11 @@ public:
   const Coords &increment();
   const Coords &incrementFcc();
   const Coords &incrementHcp();
+  /// Walk every site of the periodic lattice from `origin`, in sorted order.
+  void setPeriodic(Coords origin, std::array<int, 3> cells);
+  /// Next expected site of `lattice` ('b', 'f' or 'h').
+  const Coords &next();
+  char lattice{'b'};
   int mode{0};
 };
 } // namespace avi

@@ -11,85 +11,10 @@ from .config import HAS_NUMBA, HAS_CUPY, HAS_CUDA
 
 # Import conditionally based on available libraries
 if HAS_NUMBA:
-    from numba import njit, prange, cuda
+    from numba import cuda
 
 if HAS_CUPY:
     import cupy as cp
-
-#############################################################################
-# Numba-accelerated CPU implementations
-#############################################################################
-
-if HAS_NUMBA:
-    @njit(parallel=True)
-    def getDists1_numba_cpu(allLines, allLinesB, boxSize, nn1):
-        """
-        Numba-accelerated distance calculation between lines.
-        
-        Args:
-            allLines: Array of line types
-            allLinesB: Array of line directions and positions
-            boxSize: Size of simulation box
-            nn1: Distance threshold
-            
-        Returns:
-            Boolean matrix of nearby lines
-        """
-        n = len(allLines)
-        dists = np.zeros((len(allLines), len(allLines)), dtype=np.bool_)
-        nn1Sqr = nn1*nn1
-        boxSqr = (boxSize)**2
-        halfBoxSqr = (boxSize / 2.0)**2
-        
-        for i in prange(len(allLines)):
-            for j in range(i+1, len(allLines)):
-                if (allLines[i] != allLines[j]): continue
-                angle = 57.29577*np.arccos(min(1, abs(np.dot(allLinesB[i][0], allLinesB[j][0]))))
-                if angle > 27: continue
-                d = allLinesB[j][1] - allLinesB[i][1]
-                n = np.cross(allLinesB[i][0], allLinesB[j][0])
-                sumn = sum(n**2)
-                if sumn < 1e-6:
-                    distSqr = sum(np.cross(d,allLinesB[i][0])**2)
-                    if distSqr > halfBoxSqr: distSqr = boxSqr - distSqr
-                else:
-                    distSqr = np.dot(d, n)**2/sumn
-                    if distSqr > halfBoxSqr: distSqr = boxSqr - distSqr
-                dists[i,j] = (distSqr < nn1Sqr)
-        
-        return dists
-    
-    @njit(parallel=True)
-    def getDists2_numba_cpu(allLines, allLinesB, boxSize, nn1):
-        """
-        Numba-accelerated distance calculation for strictly parallel lines.
-        
-        Args:
-            allLines: Array of line types
-            allLinesB: Array of line directions and positions
-            boxSize: Size of simulation box
-            nn1: Distance threshold
-            
-        Returns:
-            Boolean matrix of nearby lines
-        """
-        n = len(allLines)
-        dists = np.zeros((len(allLines), len(allLines)), dtype=np.bool_)
-        nn1Sqr = nn1*nn1
-        boxSqr = (boxSize)**2
-        halfBoxSqr = (boxSize / 2.0)**2
-        
-        for i in prange(len(allLines)):
-            for j in range(i+1, len(allLines)):
-                if (allLines[i] != allLines[j]): continue
-                n = np.cross(allLinesB[i][0], allLinesB[j][0])
-                if sum(n**2) > 1e-16: continue
-                d = allLinesB[j][1] - allLinesB[i][1]
-                distSqr = sum(np.cross(d,allLinesB[i][0])**2)
-                if distSqr > halfBoxSqr: distSqr = boxSqr - distSqr
-                dists[i,j] = (distSqr < nn1Sqr)
-        
-        return dists
 
 #############################################################################
 # Vectorized CPU implementations
@@ -103,7 +28,7 @@ def getDists1_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
         allLinesTypes: Array of line types
         allLinesR: Array of line positions
         allLinesT: Array of line directions
-        boxSize: Size of simulation box
+        boxSize: Not used; the caller has already unwrapped the cluster
         nn1: Distance threshold
         
     Returns:
@@ -111,8 +36,6 @@ def getDists1_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
     """
     n = len(allLinesTypes)
     nn1Sqr = nn1 * nn1
-    boxSqr = boxSize**2
-    halfBoxSqr = (boxSize / 2.0)**2
     rad_to_deg = 57.29577  # Conversion factor from radians to degrees
 
     # Create masks for pairs of lines with the same type and in the upper triangle
@@ -137,11 +60,9 @@ def getDists1_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
     # Case 1: Parallel lines (angle < 1e-6)
     cross_products_parallel = np.cross(d_vectors, allLinesT[:, None, :])
     distSqr_parallel = np.sum(cross_products_parallel**2, axis=-1)
-    distSqr_parallel = np.where(distSqr_parallel > halfBoxSqr, boxSqr - distSqr_parallel, distSqr_parallel)
 
     # Case 2: Non-parallel lines
     distSqr_non_parallel = np.sum(d_vectors * cross_products_non_parallel, axis=-1)**2 / np.maximum(n_norms, 1e-10)
-    distSqr_non_parallel = np.where(distSqr_non_parallel > halfBoxSqr, boxSqr - distSqr_non_parallel, distSqr_non_parallel)
 
     # Combine results based on parallel/non-parallel cases
     distSqr = np.where(parallel_mask, distSqr_parallel, distSqr_non_parallel)
@@ -159,7 +80,7 @@ def getDists2_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
         allLinesTypes: Array of line types
         allLinesR: Array of line positions
         allLinesT: Array of line directions
-        boxSize: Size of simulation box
+        boxSize: Not used; the caller has already unwrapped the cluster
         nn1: Distance threshold
         
     Returns:
@@ -167,8 +88,6 @@ def getDists2_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
     """
     n = len(allLinesTypes)
     nn1Sqr = nn1 * nn1
-    boxSqr = boxSize**2
-    halfBoxSqr = (boxSize / 2.0)**2
 
     # Create masks for pairs of lines with the same type and in the upper triangle
     type_mask = (allLinesTypes[:, None] == allLinesTypes[None, :])
@@ -188,9 +107,6 @@ def getDists2_numba_vectorized(allLinesTypes, allLinesR, allLinesT, boxSize, nn1
     # Calculate distance squared for parallel lines: sum(cross(d_vectors, line_direction_vector)**2)
     cross_products_dist_calc = np.cross(d_vectors, allLinesT[:, None, :])
     distSqr = np.sum(cross_products_dist_calc**2, axis=-1)
-
-    # Apply periodic boundary conditions
-    distSqr = np.where(distSqr > halfBoxSqr, boxSqr - distSqr, distSqr)
 
     # Final mask: lines must be of the same type, in the upper triangle,
     # satisfy the strict parallel condition, and have distance below threshold
